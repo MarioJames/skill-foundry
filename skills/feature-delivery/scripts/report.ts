@@ -214,7 +214,7 @@ ${sections}
 // 视觉语言与 plan.ts 同一套：淡蓝网格底、墨色细线框、衬线标题、等宽注记；改色板或字体时两处一起改，测试会核对
 const CSS = `
 :root{color-scheme:light;
-  --paper:#f5f8fd;--ink:#1d2026;--ink2:#50555e;--ink3:#868c96;--line:#c5ccd7;--line2:#e3e9f2;--card:#ffffff;
+  --paper:#fafcff;--ink:#1d2026;--ink2:#50555e;--ink3:#868c96;--line:#c5ccd7;--line2:#e8edf5;--card:#ffffff;
   --accent:#d9480f;--issue:#c92a2a;--issue-soft:#fff5f5;--change:#2b8a3e;--change-soft:#ebfbee;--warn:#a8610a;--warn-soft:#fff6e0;--idle-soft:#e9eef5;
   --mono:ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,monospace;
   --serif:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong",serif;
@@ -253,7 +253,7 @@ h3{font:600 15px/1.5 var(--sans);margin:0 0 8px}
 .attention a:hover{background:var(--idle-soft)}
 .attention .st{justify-self:start}
 
-nav.toc{position:sticky;top:0;z-index:30;background:rgba(245,248,253,.94);backdrop-filter:blur(6px);border-bottom:1.5px solid var(--ink)}
+nav.toc{position:sticky;top:0;z-index:30;background:rgba(250,252,255,.94);backdrop-filter:blur(6px);border-bottom:1.5px solid var(--ink)}
 nav.toc .wrap{display:flex;gap:4px;overflow-x:auto;padding-top:8px;padding-bottom:8px}
 nav.toc a{flex:none;text-decoration:none;font-size:13px;padding:7px 12px;border-radius:999px;color:var(--ink2)}
 nav.toc a:hover{background:var(--card);color:var(--ink)}
