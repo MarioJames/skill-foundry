@@ -23,7 +23,7 @@ bun <skill-dir>/scripts/plan.ts render --input "<工作区根>/reports/<MMDD>-<�
 | `decisions` | 待拍板，见下 |
 | `sections` | 必填，每节有 `title`、可选的 `desc` 和 `id`，以及 `modules` |
 | `checklist` | 必填，验收清单，见下 |
-| `shells` | 页面外壳，见「页面块」 |
+| `shells` | 页面外壳的声明，「名称: 外壳」对象，见「页面块」 |
 | `showcase` | `true` 表示对外方案展示页：不要求验收清单，不显示问题与改动图例 |
 | `footer` | 页脚，默认「示意文档，不入仓库」 |
 
@@ -80,7 +80,7 @@ bun <skill-dir>/scripts/plan.ts render --input "<工作区根>/reports/<MMDD>-<�
 | `overlay` | 抽屉或弹窗：`kind`: `drawer` / `dialog`，`title`、`body`、`actions`。整页上盖在页面上方，不带外壳时画成区域里的一个面板 |
 | `height` | 整页的最小高度，像素，默认 320；内容多时自动撑高，一般不用写 |
 
-**外壳**在顶层 `shells` 里声明一次，页面用名字引用：每个外壳必填 `brand` 和 `menu`（分组数组，每组 `items`，可选 `group`），可选 `sub` 和 `user`。产品线有标准外壳文件时，`shells` 写成它相对方案文件的路径（位置以用户或项目指令为准）；外壳与实际页面不一致时以实际页面为准，并在同次任务里更新那份文件。
+**外壳**在顶层 `shells` 里声明一次，页面用名字引用：每个外壳必填 `brand` 和 `menu`（分组数组，每组 `items`，可选 `group`），可选 `sub` 和 `user`。外壳只写在这份 YAML 里，不引用外部文件；菜单照当前产品的实际页面写。
 
 **部件**写在 `body` 里，每个有 `type`：
 

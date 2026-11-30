@@ -168,14 +168,11 @@ describe('方案与设计文档的声明式渲染', () => {
     expect(problems(run(workspace(), plan([{ type: 'graph', nodes, edges: [{ from: 'a', to: 'b', label: '满 30 天后由定时任务清除' }] }]))).some(p => p.includes('最多 8 个汉字宽'))).toBe(true);
   });
 
-  test('外壳可以放在单独的文件里，按相对方案文件的路径引用', () => {
-    const root = workspace();
-    writeFileSync(join(root, 'shells.yaml'), 'merchant:\n  brand: 示例商城\n  menu:\n    - items: [订单管理]\n');
-    const yaml = 'title: 方案\nsummary: 一句话\nshells: ./shells.yaml\nsections:\n  - title: 页面\n    modules:\n      - type: page\n        shell: merchant\n        active: 订单管理\n        body:\n          - { type: ghost, text: 内容区 }\nchecklist:\n  - items:\n      - { id: A1, action: 打开, expect: 可见, verify: 浏览器 }\n';
-    const r = run(root, yaml, 'plan.yaml');
-    expect([r.code, r.err]).toEqual([0, '']);
-    expect(r.html).toContain('<div class="shell-brand">示例商城</div>');
-    expect(problems(run(root, yaml.replace('./shells.yaml', './none.yaml'), 'plan.yaml')).some(p => p.includes('shells 文件不存在'))).toBe(true);
+  test('外壳只能在方案里声明，写成文件路径时报错', () => {
+    const yaml = 'title: 方案\nsummary: 一句话\nshells: ./shells.yaml\nsections:\n  - title: 页面\n    modules:\n      - type: page\n        shell: merchant\n        body:\n          - { type: ghost, text: 内容区 }\nchecklist:\n  - items:\n      - { id: A1, action: 打开, expect: 可见, verify: 浏览器 }\n';
+    const r = run(workspace(), yaml, 'plan.yaml');
+    expect(r.code).toBe(2); expect(r.html).toBe('');
+    expect(problems(r).some(p => p.includes('直接声明在方案里'))).toBe(true);
   });
 
   test('截图按相对输出文件的路径引用，路径按 URL 编码；兜底模块原样输出', () => {

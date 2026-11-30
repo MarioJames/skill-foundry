@@ -367,26 +367,16 @@ function checkModules(xs: unknown, at: string, c: Ctx) {
 }
 const modules = (xs: unknown, c: Ctx) => list(xs).map(m => `<div class="mod">${MODULES[m.type].html(m, c)}</div>`).join('');
 
-function loadShells(v: unknown, baseDir: string, problems: string[]): Obj {
-  if (v === undefined) return {};
-  let shells: unknown = v;
-  if (text(v)) {
-    const file = resolve(baseDir, v);
-    if (!isFile(file)) { problems.push(`shells 文件不存在: ${v}`); return {}; }
-    try { shells = parse(file); } catch (e) { problems.push(`shells 解析失败: ${(e as Error).message}`); return {}; }
-  }
-  if (!obj(shells)) { problems.push('shells 须为「名称: 外壳」对象，或指向这样一份 YAML/JSON 的路径'); return {}; }
-  return shells;
-}
-
 const sectionNo = (i: number) => String(i + 1).padStart(2, '0');
 const checkItems = (data: Obj) => list(data.checklist).flatMap(g => list(g?.items));
 
-export function validate(data: any, outDir: string, baseDir = outDir): { problems: string[]; ctx: Ctx } {
+export function validate(data: any, outDir: string): { problems: string[]; ctx: Ctx } {
   const c: Ctx = { problems: [], outDir, shells: {}, ids: new Set(['decisions', 'checklist']), anchors: [], seq: 0, used: new Set() };
   if (!obj(data)) { c.problems.push('输入不是对象'); return { problems: c.problems, ctx: c }; }
   need(data, '顶层', c, ['title', 'summary']);
-  c.shells = loadShells(data.shells, baseDir, c.problems);
+  // 外壳只在方案里声明，不引用外部文件：一份输入就能完整渲染，菜单跟着这份方案一起改
+  if (data.shells !== undefined && !obj(data.shells)) c.problems.push('shells 须为「名称: 外壳」对象，直接声明在方案里，不引用外部文件');
+  else c.shells = data.shells ?? {};
   for (const [k, s] of Object.entries(c.shells)) checkShell(s, `shells.${k}`, c);
   if (data.brief !== undefined && (!obj(data.brief) || !Object.keys(data.brief).length || Object.keys(data.brief).length > 3)) c.problems.push('brief 须为最多三项的「标签: 文本」对象');
   else for (const [k, v] of Object.entries(data.brief ?? {})) {
@@ -489,7 +479,7 @@ function main(args: string[]) {
   if (args[0] !== 'render' || !input || !out) { console.error(JSON.stringify({ error: 'usage', usage: USAGE })); return 2; }
   let data: any;
   try { data = parse(resolve(input)); } catch (e) { console.error(JSON.stringify({ error: 'input', message: (e as Error).message })); return 2; }
-  const outPath = resolve(out), { problems, ctx } = validate(data, dirname(outPath), dirname(resolve(input)));
+  const outPath = resolve(out), { problems, ctx } = validate(data, dirname(outPath));
   if (problems.length) { console.error(JSON.stringify({ error: 'invalid', problems })); return 2; }
   mkdirSync(dirname(outPath), { recursive: true });
   writeFileSync(outPath, render(data, ctx));
