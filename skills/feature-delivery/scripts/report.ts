@@ -211,12 +211,12 @@ ${sections}
 `;
 }
 
-// 视觉语言与 plan.ts 同一套：近白的淡蓝底、白色浮起的面和浅色底分区、衬线标题；改色板或字体时两处一起改，测试会核对
+// 视觉语言与 plan.ts 同一套：近白的淡蓝底、白底加一圈浅色细线分区、衬线标题；改色板或字体时两处一起改，测试会核对
 const CSS = `
 :root{color-scheme:light;
-  --paper:#fafcff;--ink:#1d2026;--ink2:#50555e;--ink3:#868c96;--line:#cfd6e0;--line2:#e6ebf2;--grid:#f0f4fa;--card:#ffffff;--surface:#f1f4f9;
+  --paper:#fafcff;--ink:#1d2026;--ink2:#50555e;--ink3:#868c96;--line:#c8d0dc;--line2:#dde3ec;--grid:#f0f4fa;--card:#ffffff;--surface:#f1f4f9;
   --accent:#d9480f;--issue:#c92a2a;--issue-soft:#fff1f1;--change:#2b8a3e;--change-soft:#eaf8ee;--warn:#a8610a;--warn-soft:#fff5dc;
-  --lift:0 0 0 1px rgba(29,32,38,.05),0 8px 24px -14px rgba(29,32,38,.16);
+  --lift:0 0 0 1px var(--line),0 6px 18px -14px rgba(29,32,38,.2);
   --mono:ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,monospace;
   --serif:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong",serif;
   --sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif}
@@ -236,7 +236,7 @@ h2{font:700 22px/1.3 var(--serif);margin:0}
 h3{font:600 15px/1.5 var(--sans);margin:0}
 .lead{font-size:15.5px;color:var(--ink2);max-width:800px;margin:0}
 .pass{--c:var(--change);--bg:var(--change-soft)}.fail{--c:var(--issue);--bg:var(--issue-soft)}.blocked{--c:var(--warn);--bg:var(--warn-soft)}.skipped{--c:var(--ink2);--bg:var(--surface)}
-.stamp{transform:rotate(-3deg);border-radius:16px;padding:14px 24px 13px;text-align:center;color:var(--c);background:var(--bg);margin-right:6px}
+.stamp{transform:rotate(-3deg);border-radius:16px;padding:14px 24px 13px;text-align:center;color:var(--c);background:var(--bg);border:1px solid color-mix(in srgb,var(--c) 34%,transparent);margin-right:6px}
 .stamp b{display:block;font:700 30px/1.2 var(--serif);letter-spacing:.14em;margin-right:-.14em;white-space:nowrap}
 .stamp span{display:block;margin-top:4px;font-size:12px;line-height:1.4;white-space:nowrap}
 .st{display:inline-block;font:600 11.5px/1 var(--sans);padding:5px 9px;border-radius:999px;color:var(--c);background:var(--bg);white-space:nowrap}
@@ -246,7 +246,7 @@ h3{font:600 15px/1.5 var(--sans);margin:0}
 .meta div{min-width:0}
 .meta dt{font-size:12px;line-height:1.5;color:var(--ink3)}
 .meta dd{margin:0;font-size:13.5px}
-.attention{margin-top:20px;padding:12px 6px 6px;border-radius:12px;background:var(--issue-soft)}
+.attention{margin-top:20px;padding:12px 6px 6px;border-radius:12px;background:var(--issue-soft);border:1px solid color-mix(in srgb,var(--issue) 28%,transparent)}
 .att-head{padding:0 10px 6px;font:600 13px/1.5 var(--sans);color:var(--issue)}
 .attention a{display:grid;grid-template-columns:auto 40px minmax(0,1fr);gap:10px;align-items:baseline;padding:8px 10px;border-radius:8px;text-decoration:none;font-size:13.5px}
 .attention a:hover{background:var(--card)}
@@ -258,17 +258,18 @@ nav.toc a:hover{background:var(--surface);color:var(--ink)}
 nav.toc a b{font:600 12px var(--mono);color:var(--accent);margin-right:6px}
 
 section.block{padding:46px 0 4px;scroll-margin-top:48px}
-.sec-head{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:baseline;margin-bottom:6px}
+main>section.block+section.block{margin-top:36px;padding-top:34px;border-top:1px solid var(--line2)}
+.sec-head{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:baseline;margin-bottom:14px}
 .sec-no{font:600 13px/1 var(--mono);color:var(--accent)}
 .tally{display:inline-flex;gap:6px;align-items:center;margin-left:auto}
 .tally .of{font-size:12px;line-height:1;color:var(--ink3)}
 
-/* 检查项：开放的列表，圆标表示结果；没通过的整条浅色底 */
-.check{display:grid;grid-template-columns:22px minmax(0,1fr);gap:0 14px;padding:16px 14px;border-top:1px solid var(--line2);scroll-margin-top:56px}
-.check:first-child{border-top-color:transparent}
-.check:not([data-status=pass]){background:var(--bg);border-radius:12px;border-top-color:transparent}
-.check:not([data-status=pass])+.check{border-top-color:transparent}
-.check:target{outline:2px solid var(--accent);outline-offset:-2px;border-radius:12px}
+/* 检查项：每组一块白底，外圈浅色细线，行间细线；圆标表示结果，没通过的整行浅色底 */
+.checks{background:var(--card);border-radius:12px;box-shadow:var(--lift);overflow:hidden}
+.check{display:grid;grid-template-columns:22px minmax(0,1fr);gap:0 14px;padding:16px 18px;border-top:1px solid var(--line2);scroll-margin-top:56px}
+.check:first-child{border-top:0}
+.check:not([data-status=pass]){background:var(--bg)}
+.check:target{outline:2px solid var(--accent);outline-offset:-2px}
 .mark{width:22px;height:22px;margin-top:1px;border-radius:50%;background:var(--c);color:#fff;font:700 12px/22px var(--sans);text-align:center}
 .pass>.mark::before{content:"✓"}.fail>.mark::before{content:"✕"}.blocked>.mark::before{content:"!"}.skipped>.mark::before{content:"–"}
 .body{min-width:0}
@@ -295,7 +296,7 @@ figcaption::before{content:counter(fig);display:inline-flex;align-items:center;j
 .files li::before{content:"▤";position:absolute;left:0;color:var(--ink3)}
 .files a{font-family:var(--mono);font-size:12px;color:var(--ink)}
 
-.extra{list-style:none;margin:8px 0 0;padding:0}
+.extra{list-style:none;margin:0;padding:2px 16px;background:var(--card);border-radius:12px;box-shadow:var(--lift)}
 .extra li{padding:9px 0 9px 20px;border-top:1px solid var(--line2);position:relative;font-size:13.5px}
 .extra li:first-child{border-top:0}
 .extra li::before{content:"";position:absolute;left:4px;top:19px;width:5px;height:5px;border-radius:50%;background:var(--ink3)}
