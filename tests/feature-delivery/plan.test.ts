@@ -55,11 +55,11 @@ describe('方案与设计文档的声明式渲染', () => {
     const one = run(root, plan([{ type: 'text', body: '正文' }], { decisions: [{ id: 'D1', question: '留不留？', recommend: '不留', cost: '要补装一次' }] }));
     expect(one.code).toBe(0);
     expect(one.html).not.toContain('<nav class="toc">');
-    expect(one.html).toContain('<h2>待拍板</h2>'); expect(one.html).toContain('推荐：不留'); expect(one.html).toContain('class="cost"');
+    expect(one.html).toContain('<h2>待拍板</h2>'); expect(one.html).toContain('<div class="rec"><span class="lbl">推荐</span><div><b>不留</b></div></div><div class="cost"><span class="lbl">代价</span><div>要补装一次</div></div>');
     const sections = [1, 2, 3].map(i => ({ title: `第 ${i} 节：说明`, modules: [{ type: 'text', body: '正文' }] }));
     const three = run(root, plan([], { sections, decisions: [{ id: 'D1', question: '留不留？', decided: '不留' }] }));
     expect(three.html).toContain('<nav class="toc">'); expect(three.html).toContain('<b>02</b>第 2 节</a>');
-    expect(three.html).toContain('<h2>已定</h2>'); expect(three.html).toContain('已定：不留');
+    expect(three.html).toContain('<h2>已定</h2>'); expect(three.html).toContain('<div class="rec done"><span class="lbl">已定</span><div><b>不留</b></div></div>');
   });
 
   test('首屏摘要画成提示块：语气默认按位置，可逐项改', () => {
@@ -139,7 +139,7 @@ describe('方案与设计文档的声明式渲染', () => {
     const sections = [{ title: '状态', modules: [{ type: 'text', body: 'x' }] }, { id: 'del', title: '删除确认：弹窗', modules: [{ type: 'phases', phases: ['一', '二', '三', '四'].map(phase) }] }];
     const r = run(workspace(), plan([], { sections, decisions: [{ id: 'D1', question: '占不占席位？', recommend: '不占', alt: '仍然计费' }], checklist: [{ section: 'del', items: [item()] }, { group: '不变行为', items: [item({ id: 'A2' })] }] }));
     expect([r.code, r.err]).toEqual([0, '']);
-    expect(r.html).toContain('<span class="cost alt">仍然计费</span>');
+    expect(r.html).toContain('<div class="cost alt"><span class="lbl">另选</span><div>仍然计费</div></div>');
     expect(r.html).toContain('<tr class="group"><td colspan="4">02 · 删除确认 · 1 项</td></tr>');
     expect(r.html).toContain('<div class="phases rows">');
     expect(problems(run(workspace(), plan([{ type: 'text', body: 'x' }], { checklist: [{ section: 'nope', items: [item()] }] }))).some(p => p.includes('section 不是任何一节的 id: nope'))).toBe(true);
