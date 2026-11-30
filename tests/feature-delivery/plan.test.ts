@@ -62,6 +62,14 @@ describe('方案与设计文档的声明式渲染', () => {
     expect(three.html).toContain('<h2>已定</h2>'); expect(three.html).toContain('已定：不留');
   });
 
+  test('首屏摘要画成提示块：语气默认按位置，可逐项改', () => {
+    const r = run(workspace(), plan([{ type: 'text', body: 'x' }], { brief: { 影响范围: '**auth** 改读写', 这次不做: '不迁旧会话', 回滚: { text: '改配置切回', tone: 'change' } } }));
+    expect([r.code, r.err]).toEqual([0, '']);
+    expect(r.html).toContain('<div class="callout info"><h3>影响范围</h3><p><b>auth</b> 改读写</p></div><div class="callout plain"><h3>这次不做</h3>');
+    expect(r.html).toContain('<div class="callout change"><h3>回滚</h3><p>改配置切回</p></div>');
+    expect(problems(run(workspace(), plan([{ type: 'text', body: 'x' }], { brief: { 回滚: { text: '切回', tone: 'red' } } }))).some(p => p.includes('brief.回滚.tone'))).toBe(true);
+  });
+
   test('行内写法转成标记，其余文本转义，邮箱的 @ 写成实体', () => {
     const r = run(workspace(), plan([{ type: 'text', body: '`sid` **加粗** [[ok:改]] [[不改]] <script>x</script> ops@example.com' }]));
     expect(r.html).toContain('<code>sid</code> <b>加粗</b> <span class="tag ok">改</span> <span class="tag">不改</span> &lt;script&gt;x&lt;/script&gt; ops&#64;example.com');

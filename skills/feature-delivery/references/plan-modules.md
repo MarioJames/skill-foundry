@@ -18,7 +18,7 @@ bun <skill-dir>/scripts/plan.ts render --input "<工作区根>/reports/<MMDD>-<�
 | `summary` | 必填，一句话方案：做什么、为什么这样做 |
 | `scope` | 所属产品或模块，显示在标题上方 |
 | `kind` | 标题上方的类别，默认 `Plan`，功能设计写 `Design` |
-| `brief` | 首屏摘要，最多三项的「标签: 文本」，如影响范围、这次不做、难撤回与回滚 |
+| `brief` | 首屏摘要，最多三项的「标签: 文本」，如影响范围、这次不做、难撤回与回滚；并排画成三个提示块，语气默认依次为提示（蓝）、中性（灰）、警示（琥珀），要改时写成 `{ text, tone }`，`tone`: `info` / `plain` / `warn` / `change` / `issue` |
 | `notice` | 一句声明，如「线框示意，不代表最终视觉」 |
 | `decisions` | 待拍板，见下 |
 | `sections` | 必填，每节有 `title`、可选的 `desc` 和 `id`，以及 `modules` |

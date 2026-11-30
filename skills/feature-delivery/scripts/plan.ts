@@ -4,7 +4,7 @@ import { dirname, extname, isAbsolute, resolve } from 'node:path';
 
 // 方案与设计文档的声明式渲染：输入写「讲什么」，版式、样式和标记由这里统一生成。字段说明见 references/plan-modules.md。
 const USAGE = 'bun plan.ts render --input <方案.yaml|json> --out <方案.html>';
-const TONES = { node: ['new', 'gone', 'end'], step: ['new', 'issue', 'end'], cell: ['pick', 'bad'], mark: ['issue', 'change'], note: ['issue', 'change', 'info'], alert: ['ok', 'no', 'info'] };
+const TONES = { node: ['new', 'gone', 'end'], step: ['new', 'issue', 'end'], cell: ['pick', 'bad'], mark: ['issue', 'change'], note: ['issue', 'change', 'info'], alert: ['ok', 'no', 'info'], brief: ['info', 'plain', 'warn', 'change', 'issue'] };
 
 type Obj = Record<string, any>;
 type Ctx = { problems: string[]; outDir: string; shells: Obj; ids: Set<string>; anchors: { at: string; id: string }[]; seq: number; used: Set<string> };
@@ -333,7 +333,11 @@ export function validate(data: any, outDir: string, baseDir = outDir): { problem
   need(data, '顶层', c, ['title', 'summary']);
   c.shells = loadShells(data.shells, baseDir, c.problems);
   for (const [k, s] of Object.entries(c.shells)) checkShell(s, `shells.${k}`, c);
-  if (data.brief !== undefined && (!obj(data.brief) || !Object.values(data.brief).every(scalar) || Object.keys(data.brief).length > 3)) c.problems.push('brief 须为最多三项的「标签: 文本」对象');
+  if (data.brief !== undefined && (!obj(data.brief) || !Object.keys(data.brief).length || Object.keys(data.brief).length > 3)) c.problems.push('brief 须为最多三项的「标签: 文本」对象');
+  else for (const [k, v] of Object.entries(data.brief ?? {})) {
+    if (obj(v)) { need(v, `brief.${k}`, c, ['text']); tone(v, `brief.${k}`, c, 'brief'); }
+    else if (!scalar(v)) c.problems.push(`brief.${k} 须为文本，或带 text 和 tone 的对象`);
+  }
   for (const [i, d] of list(data.decisions).entries()) {
     const da = `decisions[${i}]`;
     if (!obj(d)) { c.problems.push(`${da} 须为对象`); continue; }
@@ -378,7 +382,8 @@ export function render(data: Obj, c: Ctx): string {
   const check = !groups.length ? '' : `<section class="block" id="checklist"><div class="sec-head"><span class="sec-no">✓</span><h2>验收清单</h2></div><table class="checklist"><thead><tr><th>编号</th><th>操作与前置条件</th><th>预期</th><th>验证</th></tr></thead><tbody>${groups.map(g =>
     (groupLabel(g) ? `<tr class="group"><td colspan="4">${groupLabel(g)} · ${list(g.items).length} 项</td></tr>` : '') + list(g.items).map(it => `<tr data-check-id="${esc(it.id)}"><td class="id">${esc(it.id)}${it.edge ? ' <span class="edge">异常场景</span>' : ''}</td><td>${inline(it.action)}</td><td>${inline(it.expect)}</td><td>${inline(it.verify)}</td></tr>`).join('')).join('')}</tbody></table></section>`;
   const toc = sections.length < 3 ? '' : `<nav class="toc"><div class="wrap">${dec ? `<a href="#decisions"><b>D</b>${open ? '待拍板' : '已定'}</a>` : ''}${sections.map((s, i) => `<a href="#${esc(s.id ?? `s${i + 1}`)}"><b>${sectionNo(i)}</b>${inline(short(s.title))}</a>`).join('')}${check ? '<a href="#checklist"><b>✓</b>验收清单</a>' : ''}</div></nav>`;
-  const brief = obj(data.brief) ? `<div class="brief">${Object.entries(data.brief).map(([k, v]) => `<div><h3>${inline(k)}</h3><p>${inline(v)}</p></div>`).join('')}</div>` : '';
+  // 首屏摘要画成三个提示块：默认依次为提示、中性、警示，可用 tone 改
+  const brief = obj(data.brief) ? `<div class="brief">${Object.entries(data.brief).map(([k, v], i) => `<div class="callout ${part(v).tone ?? ['info', 'plain', 'warn'][i]}"><h3>${inline(k)}</h3><p>${inline(part(v).text)}</p></div>`).join('')}</div>` : '';
   const kicker = [data.showcase === true ? 'Showcase' : scalar(data.kind) ? data.kind : 'Plan', data.scope].filter(scalar).map(esc).join(' · ');
   return `<!doctype html>
 <html lang="zh-CN">
@@ -464,12 +469,12 @@ addEventListener('load',all);if(document.fonts)document.fonts.ready.then(all);
 if(window.ResizeObserver)[].forEach.call(document.querySelectorAll('[data-journey],[data-graph]'),function(x){new ResizeObserver(all).observe(x)});
 [].forEach.call(document.querySelectorAll('details'),function(x){x.addEventListener('toggle',all)})})();`;
 
-// 视觉语言与 report.ts 同一套：纸面网格底、墨色细线框、衬线标题、等宽注记；改色板或字体时两处一起改，测试会核对
+// 视觉语言与 report.ts 同一套：淡蓝网格底、墨色细线框、衬线标题、等宽注记；改色板或字体时两处一起改，测试会核对
 const CSS = `
 :root{
-  --paper:#f4f2ec; --ink:#1f1f1c; --ink2:#55534c; --ink3:#8b887e; --line:#c9c5b9; --line2:#e3e0d6; --card:#fffefb;
+  --paper:#f5f8fd; --ink:#1d2026; --ink2:#50555e; --ink3:#868c96; --line:#c5ccd7; --line2:#e3e9f2; --card:#ffffff;
   --accent:#d9480f; --accent-soft:#fff0e6;
-  --issue:#c92a2a; --issue-soft:#fff5f5; --change:#2b8a3e; --change-soft:#ebfbee; --info:#1c5d99; --info-soft:#e7f1fb;
+  --issue:#c92a2a; --issue-soft:#fff5f5; --change:#2b8a3e; --change-soft:#ebfbee; --info:#1c5d99; --info-soft:#e7f1fb; --warn:#a8610a; --warn-soft:#fff6e0;
   --mono:ui-monospace,"SF Mono","JetBrains Mono",Menlo,Consolas,monospace;
   --serif:"Noto Serif SC","Source Han Serif SC","Songti SC","STSong",serif;
   --sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif;
@@ -495,7 +500,7 @@ h3{font:600 15px/1.4 var(--sans);margin:0 0 8px}
 .legend .lc{border:2px dashed var(--change);background:var(--change-soft)}
 
 /* 目录 */
-nav.toc{position:sticky;top:0;z-index:30;background:rgba(244,242,236,.94);backdrop-filter:blur(6px);border-bottom:1.5px solid var(--ink)}
+nav.toc{position:sticky;top:0;z-index:30;background:rgba(245,248,253,.94);backdrop-filter:blur(6px);border-bottom:1.5px solid var(--ink)}
 nav.toc .wrap{display:flex;gap:4px;overflow-x:auto;padding-top:8px;padding-bottom:8px}
 nav.toc a{flex:none;text-decoration:none;font-size:13px;padding:7px 12px;border-radius:999px;color:var(--ink2)}
 nav.toc a:hover{background:var(--card);color:var(--ink)}
@@ -524,10 +529,10 @@ section.block{padding:40px 0 4px;scroll-margin-top:44px}
 .flow .step.end{background:var(--ink);color:#fff}
 .flow .step.new{border-style:dashed;border-color:var(--change);background:var(--change-soft)}
 .flow .who{font:11px/1 var(--mono);letter-spacing:.08em;color:var(--ink3);margin-bottom:8px}
-.flow .step.end .who{color:#bdb9ad}
+.flow .step.end .who{color:#b6bcc6}
 .flow .t{font:700 15px/1.4 var(--serif);margin-bottom:4px}
 .flow .d{font-size:12.5px;color:var(--ink2)}
-.flow .step.end .d{color:#dcd8cc}
+.flow .step.end .d{color:#d5dae2}
 
 /* 场景：左右对比 */
 .compare{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px;align-items:start}
@@ -538,8 +543,8 @@ section.block{padding:40px 0 4px;scroll-margin-top:44px}
 .scene-note{margin-top:12px;padding:9px 12px;border-left:3px solid var(--ink3);background:var(--card);font-size:13px;color:var(--ink2)}
 
 /* 线框 */
-.frame{background:var(--card);border:1.5px solid var(--ink);border-radius:6px;box-shadow:5px 5px 0 rgba(31,31,28,.12);overflow:hidden}
-.frame-bar{display:flex;align-items:center;gap:10px;border-bottom:1.5px solid var(--ink);padding:8px 12px;font:12px/1 var(--mono);color:var(--ink2);background:repeating-linear-gradient(-45deg,#fbfaf6,#fbfaf6 6px,#f3f1ea 6px,#f3f1ea 12px)}
+.frame{background:var(--card);border:1.5px solid var(--ink);border-radius:6px;box-shadow:5px 5px 0 rgba(29,32,38,.12);overflow:hidden}
+.frame-bar{display:flex;align-items:center;gap:10px;border-bottom:1.5px solid var(--ink);padding:8px 12px;font:12px/1 var(--mono);color:var(--ink2);background:repeating-linear-gradient(-45deg,#f8fafd,#f8fafd 6px,#edf1f7 6px,#edf1f7 12px)}
 .frame-bar .url{flex:1;border:1.2px solid var(--line);background:#fff;border-radius:3px;padding:5px 8px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .frame-bar .app{border:1.2px solid var(--ink3);padding:3px 6px;border-radius:3px}
 .frame-body{padding:14px}
@@ -550,11 +555,11 @@ section.block{padding:40px 0 4px;scroll-margin-top:44px}
 .input{font:12.5px var(--sans);border:1.5px solid var(--line);border-radius:4px;padding:6px 9px;background:#fff;color:var(--ink3);min-width:0}
 .chips{display:flex;flex-wrap:wrap;gap:6px}
 .chip{font:12px/1 var(--sans);border:1.5px solid var(--line);background:#fff;padding:6px 9px;border-radius:999px;color:var(--ink2)}
-.chip.on{border-color:var(--ink);color:var(--ink);background:#f0eee6;font-weight:600}
+.chip.on{border-color:var(--ink);color:var(--ink);background:#e9eef5;font-weight:600}
 .tablewrap{overflow-x:auto;border:1.5px solid var(--line);border-radius:4px}
 table.wf{border-collapse:collapse;width:100%;min-width:420px;background:#fff}
 table.wf th,table.wf td{text-align:left;padding:8px 9px;border-bottom:1px solid var(--line2);font-size:12.5px}
-table.wf th{font-weight:600;color:var(--ink2);background:#faf9f5;white-space:nowrap}
+table.wf th{font-weight:600;color:var(--ink2);background:#f6f8fb;white-space:nowrap}
 table.wf tr:last-child td{border-bottom:0}
 .tag{display:inline-block;font:11px/1 var(--sans);padding:3px 6px;border-radius:3px;border:1px solid var(--line);color:var(--ink2);white-space:nowrap}
 .tag.ok{border-color:var(--change);color:var(--change);background:var(--change-soft)}
@@ -578,17 +583,17 @@ table.wf tr:last-child td{border-bottom:0}
 /* 页面外壳：产品真实的菜单与页面布局，功能模块画在内容区的实际位置 */
 .shell{display:flex;min-height:440px;background:#fff;font-size:12.5px}
 .shell>aside{flex:none}
-.shell-rail{width:46px;border-right:1.5px solid var(--line);background:#faf9f5;padding:12px 0;display:flex;flex-direction:column;align-items:center;gap:12px}
+.shell-rail{width:46px;border-right:1.5px solid var(--line);background:#f6f8fb;padding:12px 0;display:flex;flex-direction:column;align-items:center;gap:12px}
 .shell-rail i{display:block;width:22px;height:22px;border:1.5px solid var(--ink3);border-radius:6px}
 .shell-rail i.on{background:var(--ink);border-color:var(--ink)}
 .shell-rail .gap{flex:1}
-.shell-side{width:196px;border-right:1.5px solid var(--line);background:#faf9f5;padding:12px 10px;display:flex;flex-direction:column;gap:1px}
+.shell-side{width:196px;border-right:1.5px solid var(--line);background:#f6f8fb;padding:12px 10px;display:flex;flex-direction:column;gap:1px}
 .shell-brand{display:flex;align-items:center;gap:6px;font:700 13.5px/1.2 var(--serif);padding:2px 6px 12px}
 .shell-brand small{font:400 11.5px var(--sans);color:var(--ink3)}
 .shell-group{font:11px/1 var(--mono);color:var(--ink3);padding:12px 8px 5px}
 .shell-item{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:4px;color:var(--ink2);white-space:nowrap}
 .shell-item::before{content:"";flex:none;width:12px;height:12px;border:1.2px solid var(--ink3);border-radius:3px}
-.shell-item.on{background:#ebe8de;color:var(--ink);font-weight:600}
+.shell-item.on{background:#e2e8f1;color:var(--ink);font-weight:600}
 .shell-item.on::before{background:var(--ink);border-color:var(--ink)}
 .shell-foot{margin-top:auto;display:flex;align-items:center;gap:8px;padding:12px 6px 2px;border-top:1px dashed var(--line);color:var(--ink2)}
 .shell-foot::before{content:"";flex:none;width:22px;height:22px;border-radius:50%;border:1.5px solid var(--ink3)}
@@ -605,14 +610,14 @@ table.wf tr:last-child td{border-bottom:0}
 .shell-body{flex:1;padding:14px 18px 18px;min-width:0}
 /* 抽屉与弹窗：作为 .shell 的直接子元素，画在它所在的整页上 */
 .shell{position:relative}
-.shell-mask{position:absolute;inset:0;background:rgba(31,31,28,.22);z-index:3}
+.shell-mask{position:absolute;inset:0;background:rgba(29,32,38,.22);z-index:3}
 .shell-drawer,.shell-dialog{position:absolute;z-index:4;background:#fff;border:1.5px solid var(--ink);display:flex;flex-direction:column}
 .shell-drawer{top:0;right:0;bottom:0;width:min(440px,55%);border-width:0 0 0 1.5px}
-.shell-dialog{top:56px;left:50%;transform:translateX(-50%);width:min(460px,70%);border-radius:6px;box-shadow:5px 5px 0 rgba(31,31,28,.12)}
+.shell-dialog{top:56px;left:50%;transform:translateX(-50%);width:min(460px,70%);border-radius:6px;box-shadow:5px 5px 0 rgba(29,32,38,.12)}
 .pane-head{display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid var(--line2);font-weight:600}
 .pane-body{flex:1;padding:14px 16px}
 .pane-foot{display:flex;justify-content:flex-end;gap:8px;padding:10px 16px;border-top:1px solid var(--line2)}
-.shell-ghost{border:1.5px dashed var(--line);border-radius:4px;padding:10px;color:var(--ink3);background:repeating-linear-gradient(-45deg,#fff,#fff 6px,#faf9f5 6px,#faf9f5 12px)}
+.shell-ghost{border:1.5px dashed var(--line);border-radius:4px;padding:10px;color:var(--ink3);background:repeating-linear-gradient(-45deg,#fff,#fff 6px,#f6f8fb 6px,#f6f8fb 12px)}
 
 /* 页面全景：整页大图按操作顺序纵向排列，流程线从触发元素连到下一张图 */
 .journey-scroll{overflow-x:auto;padding-bottom:6px}
@@ -629,19 +634,27 @@ table.wf tr:last-child td{border-bottom:0}
 /* 验收清单 */
 .checklist{width:100%;border-collapse:collapse;background:var(--card);border:1.5px solid var(--ink)}
 .checklist th,.checklist td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line2);font-size:13px;vertical-align:top}
-.checklist th{font:600 12px var(--sans);color:var(--ink2);background:#faf9f5;border-bottom:1.5px solid var(--ink)}
-.checklist .group td{background:#f0eee6;font-weight:600;border-top:1.5px solid var(--ink)}
+.checklist th{font:600 12px var(--sans);color:var(--ink2);background:#f6f8fb;border-bottom:1.5px solid var(--ink)}
+.checklist .group td{background:#e9eef5;font-weight:600;border-top:1.5px solid var(--ink)}
 .checklist .id{font:700 12px var(--mono);white-space:nowrap}
 .edge{display:inline-block;margin-left:4px;font:600 10.5px/1 var(--sans);padding:3px 5px;border-radius:3px;color:var(--issue);border:1px solid var(--issue)}
 
 footer{padding:36px 0 56px;color:var(--ink3);font:12px/1.6 var(--mono)}
 
-.brief{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin-top:20px;background:var(--card);border:1.5px solid var(--ink);border-radius:4px}
-.brief>div{padding:12px 16px;border-right:1px dashed var(--line)}
-.brief>div:last-child{border-right:0}
-.brief h3{font:11px/1 var(--mono);letter-spacing:.08em;color:var(--ink3);margin:2px 0 8px}
-.brief p{margin:0;font-size:13px;color:var(--ink2)}
-.brief b{color:var(--ink)}
+/* 首屏摘要：并排的提示块，左侧色条和圆标表示语气 */
+.brief{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-top:20px}
+.callout{--c:var(--ink3);--bg:var(--card);padding:12px 14px 13px;border-radius:6px;border:1px solid color-mix(in srgb,var(--c) 28%,transparent);border-left:3px solid var(--c);background:var(--bg)}
+.callout.info{--c:var(--info);--bg:var(--info-soft)}
+.callout.warn{--c:var(--warn);--bg:var(--warn-soft)}
+.callout.change{--c:var(--change);--bg:var(--change-soft)}
+.callout.issue{--c:var(--issue);--bg:var(--issue-soft)}
+.callout h3{display:flex;align-items:center;gap:7px;font:600 12.5px/1 var(--sans);color:var(--c);margin:1px 0 8px}
+.callout h3::before{content:"i";flex:none;width:15px;height:15px;border-radius:50%;background:var(--c);color:#fff;font:700 10px/15px var(--mono);text-align:center}
+.callout.plain h3::before{content:"–"}
+.callout.warn h3::before,.callout.issue h3::before{content:"!"}
+.callout.change h3::before{content:"+"}
+.callout p{margin:0;font-size:13px;color:var(--ink2)}
+.callout b{color:var(--ink)}
 .mono{font-family:var(--mono);font-size:12px}
 /* 决策卡：问题、推荐、理由、代价 */
 .decision .cost{display:block;margin-top:4px;color:var(--ink2);font-size:13px}
@@ -650,7 +663,7 @@ footer{padding:36px 0 56px;color:var(--ink3);font:12px/1.6 var(--mono)}
 table.sheet{width:100%;border-collapse:collapse;background:var(--card);border:1.5px solid var(--ink)}
 .sheet th,.sheet td{text-align:left;padding:9px 12px;border-bottom:1px solid var(--line2);font-size:13px;vertical-align:top}
 .sheet th+th,.sheet th+td,.sheet td+td{border-left:1px dashed var(--line)}
-.sheet thead th{font:600 12px var(--sans);color:var(--ink2);background:#faf9f5;border-bottom:1.5px solid var(--ink)}
+.sheet thead th{font:600 12px var(--sans);color:var(--ink2);background:#f6f8fb;border-bottom:1.5px solid var(--ink)}
 .sheet tbody th{font-weight:600;color:var(--ink2);white-space:nowrap;width:1%}
 .sheet tbody tr:last-child>*{border-bottom:0}
 .sheet .pick{background:var(--change-soft)}
@@ -664,7 +677,7 @@ table.sheet{width:100%;border-collapse:collapse;background:var(--card);border:1.
 .layer>.name{display:flex;align-items:center;font:11px/1.4 var(--mono);letter-spacing:.08em;color:var(--ink3);border-right:1.5px solid var(--ink)}
 .layer>.nodes{display:flex;flex-wrap:wrap;gap:10px}
 .node{flex:1;min-width:160px;background:var(--card);border:1.5px solid var(--ink);border-radius:4px;padding:10px 12px;color:inherit;text-decoration:none}
-a.node:hover{box-shadow:4px 4px 0 rgba(31,31,28,.12)}
+a.node:hover{box-shadow:4px 4px 0 rgba(29,32,38,.12)}
 .node b{display:block;font:700 14.5px/1.4 var(--serif)}
 .node span{font-size:12.5px;color:var(--ink2)}
 .node.new{border:2px dashed var(--change);background:var(--change-soft)}
@@ -713,15 +726,15 @@ details.fold .fold-body{padding:12px}
 .mod+.mod{margin-top:16px}
 .compare .mod+.mod{margin-top:10px}
 .prose{max-width:840px;color:var(--ink2);margin:0}
-code{font:12px var(--mono);background:rgba(31,31,28,.06);padding:1px 4px;border-radius:3px}
+code{font:12px var(--mono);background:rgba(29,32,38,.06);padding:1px 4px;border-radius:3px}
 .scene-note.issue{border-left-color:var(--issue)}
 .scene-note.change{border-left-color:var(--change)}
 .scene-note.info{border-left-color:var(--info)}
 .decision .rec.done{background:var(--info-soft);border-color:var(--info);color:var(--info)}
 .phase .flag.gate{color:var(--info);border-color:var(--info);background:var(--info-soft)}
 .flow .step.issue{border-style:dashed;border-color:var(--issue);background:var(--issue-soft)}
-.flow .step.end .who{color:#bdb9ad}
-.flow .step.end .d{color:#dcd8cc}
+.flow .step.end .who{color:#b6bcc6}
+.flow .step.end .d{color:#d5dae2}
 .btn.danger{border-color:var(--issue);color:var(--issue)}
 
 /* 关键数字 */
@@ -740,7 +753,7 @@ code{font:12px var(--mono);background:rgba(31,31,28,.06);padding:1px 4px;border-
 .gnode.new{border:2px dashed var(--change);background:var(--change-soft)}
 .gnode.gone{border:2px dashed var(--issue);background:var(--issue-soft)}
 .gnode.end{background:var(--ink);color:#fff}
-.gnode.end span{color:#dcd8cc}
+.gnode.end span{color:#d5dae2}
 svg.graph-lines{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;overflow:visible}
 .graph-lines path{fill:none;stroke:var(--ink);stroke-width:1.5}
 .graph-lines marker path{fill:context-stroke;stroke:none}
@@ -751,13 +764,13 @@ svg.graph-lines{position:absolute;inset:0;width:100%;height:100%;pointer-events:
 
 /* 代码与终端 */
 .code-title{font:11px/1 var(--mono);letter-spacing:.06em;color:var(--ink3);margin:0 0 6px}
-pre.code.term{background:var(--ink);color:#e9e6dc}
+pre.code.term{background:var(--ink);color:#e6e9ee}
 pre.code.term .add{background:rgba(43,138,62,.3);color:#b2f2bb}
 pre.code.term .del{background:rgba(201,42,42,.3);color:#ffc9c9}
 
 /* 截图 */
 figure.shot{margin:0}
-.shot img{display:block;max-width:100%;border:1.5px solid var(--ink);border-radius:6px;box-shadow:5px 5px 0 rgba(31,31,28,.12)}
+.shot img{display:block;max-width:100%;border:1.5px solid var(--ink);border-radius:6px;box-shadow:5px 5px 0 rgba(29,32,38,.12)}
 .shot figcaption{margin-top:8px;font-size:13px;color:var(--ink2)}
 
 /* 页面线框里的部件 */
@@ -788,7 +801,7 @@ figure.shot{margin:0}
 .wkv{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;margin:0;font-size:12.5px}
 .wkv dt{color:var(--ink3)}
 .wkv dd{margin:0}
-.walert{padding:8px 11px;border:1.5px solid var(--line);border-radius:4px;background:#faf9f5;font-size:12.5px;color:var(--ink2)}
+.walert{padding:8px 11px;border:1.5px solid var(--line);border-radius:4px;background:#f6f8fb;font-size:12.5px;color:var(--ink2)}
 .walert.ok{border-color:var(--change);background:var(--change-soft);color:var(--change)}
 .walert.no{border-color:var(--issue);background:var(--issue-soft);color:var(--issue)}
 .walert.info{border-color:var(--info);background:var(--info-soft);color:var(--info)}
@@ -800,7 +813,7 @@ figure.shot{margin:0}
 .mki>.pin{position:absolute;top:-15px;left:-13px;width:18px;height:18px}
 .mki.issue>.pin{background:var(--issue)}
 .mki.change>.pin{background:var(--change)}
-.pane-box{max-width:460px;margin-inline:auto;background:#fff;border:1.5px solid var(--ink);border-radius:6px;box-shadow:5px 5px 0 rgba(31,31,28,.12)}
+.pane-box{max-width:460px;margin-inline:auto;background:#fff;border:1.5px solid var(--ink);border-radius:6px;box-shadow:5px 5px 0 rgba(29,32,38,.12)}
 .pane-box.drawer{margin-right:0;border-radius:0}
 .frame>.shell-top{border-bottom:1px solid var(--line2);background:#fff}
 .frame>.shell-head,.frame>.shell-tabs{background:#fff}
