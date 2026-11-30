@@ -131,28 +131,28 @@ function widgets(xs: unknown, c: Ctx) {
   }).join('');
 }
 
-// 外壳：从左到右的区域（rail 图标栏、side 侧栏），每个区域由部件从上到下拼成；extends 继承另一个外壳，再按区域覆盖。
-// 名为 default 的外壳是兜底：别的外壳没写的区域都取它的，各外壳共用的页脚、图标栏只写一次；某个外壳不要兜底的区域时写 false。
-// 产品之间的差别靠拼部件表达，同一产品的几种状态靠继承表达，这里不为某个产品加专用字段。
-const SHELL_KEYS = ['extends', 'rail', 'side', 'footer'];
-const SHELL_PARTS: Record<string, string[]> = { rail: ['items', 'gap'], side: ['brand', 'back', 'switch', 'items', 'gap', 'user'] };
-const partKind = (x: Obj, region: string) => SHELL_PARTS[region].find(k => x[k] !== undefined);
+// 外壳：一组各自独立的部件。rail 是图标栏；brand、back、switch、menu、user 从上到下拼成侧栏；footer 是内容区底部的一行。
+// 每个部件单独取值：自己写的 → extends 链上的 → 兜底外壳 default 的；写 false 表示不要这个部件。
+// 产品之间的差别靠有哪些部件表达，这里不为某个产品加专用字段。
+const SHELL_KEYS = ['extends', 'rail', 'brand', 'back', 'switch', 'menu', 'user', 'footer'];
+const SIDE_KEYS = ['brand', 'back', 'switch', 'menu', 'user'];
+const label = (x: unknown): Obj => obj(x) ? x : { text: x };
 function checkShell(s: unknown, at: string, c: Ctx, raw: Obj) {
   if (!obj(s)) { c.problems.push(`${at} 须为外壳对象`); return; }
-  for (const k of Object.keys(s)) if (!SHELL_KEYS.includes(k)) c.problems.push(`${at}.${k} 不是外壳字段，可用 ${SHELL_KEYS.join('/')}；品牌、菜单、用户写成 side 里的部件`);
+  for (const k of Object.keys(s)) if (!SHELL_KEYS.includes(k)) c.problems.push(`${at}.${k} 不是外壳字段，可用 ${SHELL_KEYS.join('/')}`);
   if (s.extends !== undefined && !(text(s.extends) && obj(raw[s.extends]))) c.problems.push(`${at}.extends 未定义: ${s.extends}`);
-  if (s.footer !== undefined && s.footer !== false && !scalar(s.footer)) c.problems.push(`${at}.footer 须为文本，不要兜底的页脚时写 false`);
-  for (const region of Object.keys(SHELL_PARTS)) {
-    if (s[region] === undefined || s[region] === false) continue;
-    for (const [i, x] of items(s, at, c, region).entries()) {
-      const pa = `${at}.${region}[${i}]`, kind = obj(x) ? partKind(x, region) : undefined;
-      if (!kind) c.problems.push(`${pa} 须为 ${SHELL_PARTS[region].join('/')} 之一`);
-      else if (kind === 'items') { if (!Array.isArray(x.items) || !x.items.length || !x.items.every(scalar)) c.problems.push(`${pa}.items 须为文本数组，分组名写 group`); }
-      else if (kind !== 'gap' && !scalar(x[kind])) c.problems.push(`${pa}.${kind} 须为文本`);
+  const set = (k: string) => s[k] !== undefined && s[k] !== false;
+  for (const k of ['back', 'user', 'footer']) if (set(k) && !scalar(s[k])) c.problems.push(`${at}.${k} 须为文本，不要这个部件时写 false`);
+  for (const k of ['brand', 'switch']) if (set(k) && !scalar(label(s[k]).text)) c.problems.push(`${at}.${k} 须为文本或 { text, sub }，不要这个部件时写 false`);
+  for (const k of ['rail', 'menu']) {
+    if (!set(k)) continue;
+    for (const [i, x] of items(s, at, c, k).entries()) {
+      if (obj(x) && x.gap !== undefined) continue;
+      if (!obj(x) || !Array.isArray(x.items) || !x.items.length || !x.items.every(scalar)) c.problems.push(`${at}.${k}[${i}] 须有 items 文本数组（分组名写 group），或写成 { gap: true }`);
     }
   }
 }
-// 合并顺序：兜底外壳 default → extends 链 → 自己；写了的区域整块替换前面的同名区域，写 false 表示不要这个区域
+// 合并顺序：兜底外壳 default → extends 链 → 自己；后写的部件替换前面的同名部件
 function inherit(s: Obj, at: string, c: Ctx, raw: Obj, seen: string[]): Obj {
   const { extends: parent, ...own } = s;
   if (!text(parent) || !obj(raw[parent])) return { ...(seen[0] !== 'default' && obj(raw.default) ? inherit(raw.default, at, c, raw, ['default']) : {}), ...own };
@@ -168,19 +168,19 @@ function loadShells(v: unknown, c: Ctx) {
     if (!obj(s)) continue;
     const full = resolveShell(s, `shells.${k}`, c, v, [k]);
     if (k === 'default' && s.extends !== undefined) c.problems.push('shells.default 是兜底外壳，不能写 extends');
-    if (k !== 'default' && !full.rail && !full.side) c.problems.push(`shells.${k} 至少要有 rail 或 side`);
+    if (k !== 'default' && !full.rail && !full.menu) c.problems.push(`shells.${k} 至少要有 rail 或 menu`);
     c.shells[k] = full;
   }
 }
 function shellOf(p: Obj, c: Ctx): Obj | undefined { return obj(p.shell) ? resolveShell(p.shell, 'shell', { ...c, problems: [] }, c.shells) : text(p.shell) ? c.shells[p.shell] : undefined; }
-const shellItems = (shell: Obj) => Object.keys(SHELL_PARTS).flatMap(r => list(shell[r])).flatMap(x => list(x?.items).map(String));
+const shellItems = (shell: Obj) => [...list(shell.rail), ...list(shell.menu)].flatMap(x => list(x?.items).map(String));
 const actives = (p: Obj) => (Array.isArray(p.active) ? p.active : scalar(p.active) ? [p.active] : []).map(String);
 function checkPage(p: unknown, at: string, c: Ctx) {
   if (!obj(p)) { c.problems.push(`${at} 须为页面对象`); return; }
   if (text(p.shell) && !c.shells[p.shell]) c.problems.push(`${at}.shell 未定义: ${p.shell}，在顶层 shells 里声明`);
   else if (obj(p.shell)) checkShell(p.shell, `${at}.shell`, c, c.shells);
   const shell = shellOf(p, c);
-  if (shell && (p.shell === 'default' || obj(p.shell)) && !shell.rail && !shell.side) c.problems.push(`${at}.shell 没有 rail 或 side，画不成整页`);
+  if (shell && (p.shell === 'default' || obj(p.shell)) && !shell.rail && !shell.menu) c.problems.push(`${at}.shell 没有 rail 或 menu，画不成整页`);
   if (shell) for (const a of actives(p)) if (!shellItems(shell).includes(a)) c.problems.push(`${at}.active 不在外壳的 items 里: ${a}`);
   if (p.actions !== undefined) checkParts(list(p.actions), `${at}.actions`, c);
   if (p.tabs !== undefined) checkParts(list(p.tabs), `${at}.tabs`, c);
@@ -195,18 +195,16 @@ function checkPage(p: unknown, at: string, c: Ctx) {
 function page(p: Obj, c: Ctx) {
   const bar = `<div class="frame-bar">${scalar(p.app) ? `<span class="app">${inline(p.app)}</span>` : ''}<span class="url">${inline(p.url ?? '')}</span></div>`;
   const shell = shellOf(p, c);
-  const on = new Set(actives(p)), sub = (x: Obj) => scalar(x.sub) ? `<small>${inline(x.sub)}</small>` : '';
+  const on = new Set(actives(p)), named = (x: unknown) => { const l = label(x); return `${inline(l.text)}${scalar(l.sub) ? ` <small>${inline(l.sub)}</small>` : ''}`; };
   const rail = !shell?.rail ? '' : `<aside class="shell-rail">${list(shell.rail).map(x => x.gap !== undefined ? '<span class="gap"></span>' : list(x.items).map(i => `<span${cls('ri', on.has(String(i)) && 'on')}><i></i>${inline(i)}</span>`).join('')).join('')}</aside>`;
-  const side = !shell?.side ? '' : `<aside class="shell-side">${list(shell.side).map(x => {
-    switch (partKind(x, 'side')) {
-      case 'brand': return `<div class="shell-brand">${inline(x.brand)}${scalar(x.sub) ? ` ${sub(x)}` : ''}</div>`;
-      case 'back': return `<div class="shell-back">← ${inline(x.back)}</div>`;
-      case 'switch': return `<div class="shell-switch"><span>${inline(x.switch)}</span>${sub(x)}</div>`;
-      case 'items': return (scalar(x.group) ? `<div class="shell-group">${inline(x.group)}</div>` : '') + list(x.items).map(i => `<div${cls('shell-item', x.plain && 'plain', on.has(String(i)) && 'on')}>${inline(i)}</div>`).join('');
-      case 'gap': return '<div class="shell-gap"></div>';
-      default: return `<div class="shell-foot">${inline(x.user)}</div>`;
-    }
-  }).join('')}</aside>`;
+  const side = !shell || !SIDE_KEYS.some(k => shell[k] !== undefined) ? '' : `<aside class="shell-side">${[
+    shell.brand !== undefined ? `<div class="shell-brand">${named(shell.brand)}</div>` : '',
+    scalar(shell.back) ? `<div class="shell-back">← ${inline(shell.back)}</div>` : '',
+    shell.switch !== undefined ? `<div class="shell-switch">${named(shell.switch)}</div>` : '',
+    ...list(shell.menu).map(x => x.gap !== undefined ? '<div class="shell-gap"></div>'
+      : (scalar(x.group) ? `<div class="shell-group">${inline(x.group)}</div>` : '') + list(x.items).map(i => `<div${cls('shell-item', x.plain && 'plain', on.has(String(i)) && 'on')}>${inline(i)}</div>`).join('')),
+    scalar(shell.user) ? `<div class="shell-foot">${inline(shell.user)}</div>` : '',
+  ].join('')}</aside>`;
   const head = scalar(p.title) ? `<div class="shell-head"><div class="title"><h4>${inline(p.title)}</h4>${scalar(p.desc) ? `<p>${inline(p.desc)}</p>` : ''}</div>${list(p.actions).map(button).join('')}</div>` : '';
   const tabs = list(p.tabs).length ? `<div class="shell-tabs">${list(p.tabs).map(part).map(tab).join('')}</div>` : '';
   const top = `${scalar(p.crumb) ? `<div class="shell-top">${inline(p.crumb)}</div>` : ''}${head}${tabs}`;
@@ -852,8 +850,8 @@ table.wf tr:last-child td{border-bottom:0}
 .shell-rail .gap{flex:1;min-height:6px}
 .shell-brand{display:flex;align-items:center;gap:6px;font:700 13.5px/1.2 var(--serif);padding:2px 6px 12px}
 .shell-back{padding:0 8px 8px;color:var(--ink2)}
-.shell-switch{position:relative;display:flex;flex-direction:column;gap:2px;margin:0 2px 6px;padding:7px 26px 7px 9px;border:1px solid var(--line);border-radius:6px;background:#fff;font-weight:600}
-.shell-switch small{font:400 11px var(--mono);color:var(--ink3)}
+.shell-switch{position:relative;margin:0 2px 6px;padding:7px 26px 7px 9px;border:1px solid var(--line);border-radius:6px;background:#fff;font-weight:600}
+.shell-switch small{display:block;margin-top:2px;font:400 11px var(--mono);color:var(--ink3)}
 .shell-switch::after{content:"⇅";position:absolute;right:9px;top:7px;color:var(--ink3);font-weight:400}
 .shell-gap{flex:1;min-height:18px}
 .shell-power{padding:10px 18px 14px;font-size:11.5px;color:var(--ink3)}

@@ -26,7 +26,7 @@ function run(root: string, data: unknown, name = 'plan.json') {
 const problems = (r: { err: string }): string[] => JSON.parse(r.err).problems;
 const item = (over = {}) => ({ id: 'A1', action: '点击筛选', expect: '只显示 1 条', verify: '浏览器', ...over });
 const plan = (modules: unknown[], over = {}) => ({ title: '方案', summary: '一句话方案', sections: [{ title: '第一节', modules }], checklist: [{ group: '01 · 主路径', items: [item()] }], ...over });
-const shell = { side: [{ brand: '示例商城' }, { group: '交易', items: ['订单管理'] }] };
+const shell = { brand: '示例商城', menu: [{ group: '交易', items: ['订单管理'] }] };
 
 describe('方案与设计文档的声明式渲染', () => {
   test('两份示例都能渲染，并且覆盖全部模块和页面部件', () => {
@@ -168,56 +168,59 @@ describe('方案与设计文档的声明式渲染', () => {
     expect(problems(run(workspace(), plan([{ type: 'graph', nodes, edges: [{ from: 'a', to: 'b', label: '满 30 天后由定时任务清除' }] }]))).some(p => p.includes('最多 8 个汉字宽'))).toBe(true);
   });
 
-  test('外壳按区域拼部件：图标栏、侧栏、切换器和页脚；extends 继承后按区域覆盖，当前项可以有多个', () => {
-    const shells = {
-      app: { rail: [{ items: ['首页', '资源'] }, { gap: true }, { items: ['我'] }], side: [{ brand: '示例产品', sub: '控制台' }, { items: ['新对话'] }], footer: 'Powered by 示例' },
-      agent: { extends: 'app', side: [{ back: '全部助理' }, { switch: '示例助理', sub: 'agt_1' }, { group: '今天', plain: true, items: ['示例话题'] }, { user: '小周' }] },
-    };
-    const r = run(workspace(), plan([{ type: 'page', shell: 'agent', active: ['首页', '示例话题'], body: [{ type: 'ghost', text: '内容区' }] }], { shells }));
+  test('外壳由独立部件组成：图标栏、品牌、返回、切换器、菜单、用户和页脚；当前项可以有多个', () => {
+    const shells = { app: {
+      rail: [{ items: ['首页', '资源'] }, { gap: true }, { items: ['我'] }], brand: { text: '示例产品', sub: '控制台' }, back: '全部助理', switch: { text: '示例助理', sub: 'agt_1' },
+      menu: [{ items: ['新对话'] }, { gap: true }, { group: '今天', plain: true, items: ['示例话题'] }], user: '小周', footer: 'Powered by 示例',
+    } };
+    const r = run(workspace(), plan([{ type: 'page', shell: 'app', active: ['首页', '示例话题'], body: [{ type: 'ghost', text: '内容区' }] }], { shells }));
     expect([r.code, r.err]).toEqual([0, '']);
     expect(r.html).toContain('<aside class="shell-rail"><span class="ri on"><i></i>首页</span><span class="ri"><i></i>资源</span><span class="gap"></span><span class="ri"><i></i>我</span></aside>');
-    expect(r.html).toContain('<aside class="shell-side"><div class="shell-back">← 全部助理</div><div class="shell-switch"><span>示例助理</span><small>agt_1</small></div><div class="shell-group">今天</div><div class="shell-item plain on">示例话题</div><div class="shell-foot">小周</div></aside>');
-    expect(r.html).not.toContain('新对话');
+    expect(r.html).toContain('<aside class="shell-side"><div class="shell-brand">示例产品 <small>控制台</small></div><div class="shell-back">← 全部助理</div><div class="shell-switch">示例助理 <small>agt_1</small></div><div class="shell-item">新对话</div><div class="shell-gap"></div><div class="shell-group">今天</div><div class="shell-item plain on">示例话题</div><div class="shell-foot">小周</div></aside>');
     expect(r.html).toContain('<div class="shell-power">Powered by 示例</div>');
   });
 
-  test('兜底外壳 default：没写的区域取它的，写 false 取消，extends 链优先于兜底', () => {
+  test('每个部件单独取值：自己写的、extends 链上的、兜底外壳 default 的；写 false 不要这个部件', () => {
     const shells = {
-      default: { footer: 'Powered by 示例', rail: [{ items: ['首页'] }] },
-      admin: { rail: false, side: [{ items: ['成员'] }] },
-      app: { footer: false, side: [{ items: ['新对话'] }] },
-      agent: { extends: 'app', footer: '助理页脚', side: [{ items: ['话题'] }] },
+      default: { brand: '示例产品', user: '示例管理员', footer: 'Powered by 示例' },
+      ops: { menu: [{ items: ['租户管理'] }] },
+      tenant: { extends: 'ops', back: '租户管理', switch: '示例团队', menu: [{ items: ['租户信息'] }] },
+      app: { footer: false, user: false, rail: [{ items: ['首页'] }], menu: [{ items: ['新对话'] }] },
+      agent: { extends: 'app', brand: '示例助理', user: '小周', menu: [{ items: ['话题'] }] },
     };
     const pageOf = (shell: string) => ({ type: 'page', shell, body: [{ type: 'ghost', text: shell }] });
-    const frames = (html: string) => html.split('<div class="frame">').slice(1);
-    const r = run(workspace(), plan([pageOf('admin'), pageOf('app'), pageOf('agent')], { shells }));
+    const r = run(workspace(), plan(['ops', 'tenant', 'app', 'agent'].map(pageOf), { shells }));
     expect([r.code, r.err]).toEqual([0, '']);
-    const [admin, app, agent] = frames(r.html);
-    expect([admin.includes('shell-rail'), admin.includes('Powered by 示例')]).toEqual([false, true]);
-    expect([app.includes('shell-rail'), app.includes('shell-power')]).toEqual([true, false]);
-    expect([agent.includes('shell-rail'), agent.includes('<div class="shell-power">助理页脚</div>'), agent.includes('新对话')]).toEqual([true, true, false]);
-    const ps = problems(run(workspace(), plan([pageOf('default')], { shells: { default: { extends: 'x', footer: '页脚' }, x: { side: [{ items: ['a'] }] } } })));
-    expect(ps.some(p => p.includes('shells.default 是兜底外壳，不能写 extends'))).toBe(true);
-    expect(problems(run(workspace(), plan([pageOf('default')], { shells: { default: { footer: '页脚' } } }))).some(p => p.includes('shell 没有 rail 或 side，画不成整页'))).toBe(true);
+    const [ops, tenant, app, agent] = r.html.split('<div class="frame">').slice(1).map(f => f.slice(f.indexOf('<div class="shell"'), f.indexOf('<div class="shell-body">')));
+    expect(ops).toContain('<aside class="shell-side"><div class="shell-brand">示例产品</div><div class="shell-item">租户管理</div><div class="shell-foot">示例管理员</div></aside>');
+    expect(tenant).toContain('<aside class="shell-side"><div class="shell-brand">示例产品</div><div class="shell-back">← 租户管理</div><div class="shell-switch">示例团队</div><div class="shell-item">租户信息</div><div class="shell-foot">示例管理员</div></aside>');
+    expect(app).toContain('</aside><aside class="shell-side"><div class="shell-brand">示例产品</div><div class="shell-item">新对话</div></aside>');
+    expect(agent).toContain('<aside class="shell-rail"><span class="ri"><i></i>首页</span></aside><aside class="shell-side"><div class="shell-brand">示例助理</div><div class="shell-item">话题</div><div class="shell-foot">小周</div></aside>');
+    const powered = r.html.split('<div class="frame">').slice(1).map(f => f.includes('shell-power'));
+    expect(powered).toEqual([true, true, false, false]);
   });
 
-  test('外壳写错时逐条指出：旧字段、未知部件、继承不存在或成环、当前项不在条目里', () => {
+  test('外壳写错时逐条指出：未知字段、部件写法不对、继承不存在或成环、兜底外壳写了继承、当前项不在条目里', () => {
     const bad = {
-      old: { brand: '示例商城', menu: [{ items: ['订单管理'] }] },
-      part: { side: [{ logo: 'x' }], rail: [{ brand: 'x' }] },
-      orphan: { extends: 'none', side: [{ items: ['a'] }] },
+      old: { side: [{ brand: 'x' }], logo: 'x' },
+      part: { brand: { sub: '缺 text' }, menu: [{ group: '缺 items' }], rail: ['首页'] },
+      orphan: { extends: 'none', menu: [{ items: ['a'] }] },
       a: { extends: 'b' }, b: { extends: 'a' },
-      ok: { side: [{ items: ['订单管理'] }] },
+      ok: { menu: [{ items: ['订单管理'] }] },
     };
     const ps = problems(run(workspace(), plan([{ type: 'page', shell: 'ok', active: '库存', body: [{ type: 'ghost', text: 'x' }] }], { shells: bad })));
     const has = (...xs: string[]) => ps.some(p => xs.every(x => p.includes(x)));
-    expect(has('shells.old.brand 不是外壳字段', 'extends/rail/side/footer')).toBe(true);
-    expect(has('shells.old 至少要有 rail 或 side')).toBe(true);
-    expect(has('shells.part.side[0] 须为 brand/back/switch/items/gap/user 之一')).toBe(true);
-    expect(has('shells.part.rail[0] 须为 items/gap 之一')).toBe(true);
+    expect(has('shells.old.side 不是外壳字段', 'extends/rail/brand/back/switch/menu/user/footer')).toBe(true);
+    expect(has('shells.old 至少要有 rail 或 menu')).toBe(true);
+    expect(has('shells.part.brand 须为文本或 { text, sub }')).toBe(true);
+    expect(has('shells.part.menu[0] 须有 items 文本数组')).toBe(true);
+    expect(has('shells.part.rail[0] 须有 items 文本数组')).toBe(true);
     expect(has('shells.orphan.extends 未定义: none')).toBe(true);
     expect(has('shells.a.extends 循环继承')).toBe(true);
     expect(has('active 不在外壳的 items 里: 库存')).toBe(true);
+    const pageOf = (shell: string) => ({ type: 'page', shell, body: [{ type: 'ghost', text: shell }] });
+    expect(problems(run(workspace(), plan([pageOf('x')], { shells: { default: { extends: 'x', footer: '页脚' }, x: { menu: [{ items: ['a'] }] } } }))).some(p => p.includes('shells.default 是兜底外壳，不能写 extends'))).toBe(true);
+    expect(problems(run(workspace(), plan([pageOf('default')], { shells: { default: { footer: '页脚' } } }))).some(p => p.includes('shell 没有 rail 或 menu，画不成整页'))).toBe(true);
   });
 
   test('外壳只能在方案里声明，写成文件路径时报错', () => {
