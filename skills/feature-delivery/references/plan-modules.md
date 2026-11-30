@@ -54,7 +54,7 @@ bun <skill-dir>/scripts/plan.ts render --input "<工作区根>/reports/<MMDD>-<�
 | `layers` | 分层结构、全貌图 | `layers`: 每层 `name` 和 `nodes`；节点 `title`、`desc`，`tone`: `new` / `gone` / `end`，`to` 写节的 `id` 可点击跳转 |
 | `graph` | 有分支或回路的流程、状态机、依赖关系 | `nodes`: 每个 `id`、`title`、`desc`、`col`（第几列，1～6），`tone` 同上；`edges`: `{ from, to, label, tone }`，`tone`: `new` 为本次新增、`gone` 为要移除的路径；`label` 最多 8 个汉字宽，细节写进节点的 `desc`；同一行里跨列的边从上方绕，向后的边从下方绕 |
 | `compare` | 现状与改后，或两个做法 | `before`、`after`: 各有 `modules`，可选 `label`（默认「现状」「改后」，放 A/B 时改写）和 `caption`；`notes`: 旁注 `{ pin, tone: issue / change, text }`，`pin` 与页面部件上的编号对应，两侧没有页面块时可以不写；`keep`: 不变的行为 |
-| `code` | 配置、接口、命令输出 | `body`，`title`；`diff: true` 时以 `+`、`-` 开头的行标成新增和删除；`terminal: true` 为深色终端样式 |
+| `code` | 配置、接口、命令输出 | `body`；`title` 显示在代码上方的标题栏里，写文件路径或一句说明；`lang` 写语言（如 `ts`、`sql`、`yaml`、`json`、`sh`、`html`），用于着色，标题是带扩展名的文件路径时可以不写；`diff: true` 时以 `+`、`-` 开头的行标成新增和删除，标记画在行首的标记列里，标题栏给出增删行数；`terminal: true` 为深色终端样式，以 `$ ` 开头的行是命令，其余是输出 |
 | `page` | 一个页面或其中一块区域的线框 | 见「页面块」 |
 | `journey` | 页面全景：按操作顺序的整页图 | `steps`: 1～6 步，每步 `id`、`title`、`caption`、`page`（必须带外壳） |
 | `phases` | 分步实施 | `phases`: 2～5 个阶段，每个 `title`、`action`、`verify`、`rollback`，可选 `when`；`hard: true` 标「难撤回」，`gate` 写需要的前置，用短语，如「需你授权」；三个以内横排，更多时逐行排 |

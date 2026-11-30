@@ -174,6 +174,59 @@ function page(p: Obj, c: Ctx) {
 // 步骤之间的箭头：独立元素，垂直居中，箭头尖正好抵到下一步
 const ARROW = '<span class="arrow" aria-hidden="true"><svg viewBox="0 0 36 12"><path d="M5 6H29M24 1.5 29.5 6 24 10.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span>';
 const diffLine = (l: string) => l.startsWith('+') ? 'add' : l.startsWith('-') ? 'del' : '';
+
+// 代码块的轻量着色：按语言族标出注释、字符串、关键字、数字和键名，逐行匹配，不依赖外部库。语言取 lang，没写时取标题里的文件扩展名；认不出的语言原样输出
+const FAMILY: Record<string, string> = Object.fromEntries(Object.entries({
+  conf: 'yaml yml env toml ini conf properties', sh: 'sh bash zsh shell dockerfile makefile', hash: 'py python rb ruby',
+  slash: 'js ts jsx tsx mjs cjs go java c h cpp rs rust swift kt kotlin php proto cs dart', json: 'json jsonc json5', sql: 'sql', markup: 'html xml vue svg',
+}).flatMap(([f, xs]) => xs.split(' ').map(x => [x, f])));
+const STR = String.raw`"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'`;
+const NUM = String.raw`(?<n>\b\d[\d_.]*\b)`;
+const LONE = String.raw`(?<n>(?<![\w./:-])\d[\d_.]*(?![\w./:-]))`;
+const KEYWORDS = 'const|let|var|function|return|if|else|elif|for|while|do|import|export|from|class|new|await|async|type|interface|extends|implements|def|lambda|try|catch|except|finally|throw|raise|func|package|struct|fn|pub|use|match|impl|switch|case|break|continue|yield|static|public|private|void|null|true|false|None|True|False|nil|undefined';
+const SQL_WORDS = 'select|from|where|insert|into|values|update|set|delete|create|alter|drop|table|index|view|join|left|right|inner|outer|on|and|or|not|null|primary|key|foreign|references|default|add|column|constraint|unique|if|exists|as|order|group|by|having|limit|offset|begin|commit|rollback|concurrently|returning|distinct|union|case|when|then|else|end|is|in|like|between|true|false';
+const SYNTAX: Record<string, RegExp> = {
+  conf: new RegExp(String.raw`(?<c>(?<=^|\s)#.*$)|(?<p>(?<=^\s*(?:-\s+)?|[{,]\s*)[\p{L}\p{N}_.-]+(?=\s*(?::(?:\s|$)|=)))|(?<s>${STR})|(?<k>\b(?:true|false|null)\b)|${LONE}`, 'gu'),
+  sh: new RegExp(String.raw`(?<c>(?<=^|\s)#.*$)|(?<s>${STR})|(?<k>\b(?:if|then|else|elif|fi|for|do|done|while|case|esac|function|export|return)\b)`, 'g'),
+  hash: new RegExp(String.raw`(?<c>(?<=^|\s)#.*$)|(?<s>${STR})|(?<k>\b(?:${KEYWORDS})\b)|${NUM}`, 'g'),
+  slash: new RegExp(String.raw`(?<c>(?<!:)\/\/.*$|\/\*.*?\*\/)|(?<s>${STR}|\`[^\`]*\`)|(?<k>\b(?:${KEYWORDS})\b)|${NUM}`, 'g'),
+  json: new RegExp(String.raw`(?<c>(?<=^|\s)\/\/.*$)|(?<p>"(?:[^"\\]|\\.)*"(?=\s*:))|(?<s>${STR})|(?<k>\b(?:true|false|null)\b)|${NUM}`, 'g'),
+  sql: new RegExp(String.raw`(?<c>--.*$)|(?<s>'(?:[^']|'')*')|(?<k>\b(?:${SQL_WORDS})\b)|${NUM}`, 'gi'),
+  markup: new RegExp(String.raw`(?<c><!--.*?-->)|(?<k><\/?[\w:-]+|\/?>)|(?<s>${STR})`, 'g'),
+};
+const raw = (x: string) => esc(x).replace(/@/g, '&#64;');
+function highlight(line: string, family?: string) {
+  const re = family ? SYNTAX[family] : undefined;
+  if (!re) return raw(line);
+  let html = '', last = 0;
+  for (const m of line.matchAll(re)) {
+    const kind = Object.keys(m.groups!).find(k => m.groups![k] !== undefined)!;
+    html += `${raw(line.slice(last, m.index))}<span class="t-${kind}">${raw(m[0])}</span>`;
+    last = m.index! + m[0].length;
+  }
+  return html + raw(line.slice(last));
+}
+function code(m: Obj) {
+  const title = scalar(m.title) ? String(m.title).trim() : '';
+  const path = /^[\w./@~-]+$/.test(title);
+  const lang = (text(m.lang) ? m.lang.trim() : path ? title.split('/').pop()!.split('.').pop()! : '').toLowerCase();
+  const family = m.terminal ? undefined : FAMILY[lang];
+  const src = String(m.body).replace(/\n+$/, '').split('\n');
+  // 差异写法两种：标记后空一格再写内容（上下文行顶格），或标准 diff（上下文行以空格开头）；去掉标记列后两种都能对齐
+  const unified = m.diff && src.some(l => l && !diffLine(l)) && src.every(l => !l || diffLine(l) || l.startsWith(' '));
+  let plus = 0, minus = 0;
+  const lines = src.map(l => {
+    const d = m.diff ? diffLine(l) : '';
+    if (d === 'add') plus++; else if (d === 'del') minus++;
+    const body = !m.diff ? l : unified ? l.slice(1) : d ? l.slice(l[1] === ' ' ? 2 : 1) : l;
+    const cmd = m.terminal && !d && /^\$ /.test(body);
+    const inner = cmd ? `<span class="t-pr">$</span>${raw(body.slice(1))}` : highlight(body, family);
+    return `<span${cls('ln', d, cmd && 'cmd')}${d ? ` data-m="${d === 'add' ? '+' : '−'}"` : ''}>${inner || ' '}</span>`;
+  });
+  const meta = [plus ? `<span class="plus">+${plus}</span>` : '', minus ? `<span class="minus">−${minus}</span>` : '', text(m.lang) && !m.terminal ? `<span class="code-lang">${esc(m.lang.trim())}</span>` : ''].join('');
+  const head = title || meta ? `<figcaption>${title ? `<span${cls('code-name', path && 'path')}>${inline(title)}</span>` : ''}${meta ? `<span class="code-meta">${meta}</span>` : ''}</figcaption>` : '';
+  return `<figure${cls('code', m.diff && 'diff', m.terminal && 'term')}>${head}<pre>${lines.join('\n')}</pre></figure>`;
+}
 export const MODULES: Record<string, Mod> = {
   text: { check: (m, at, c) => need(m, at, c, ['body']), html: m => `<p class="prose">${inline(m.body)}</p>` },
   note: { check: (m, at, c) => { need(m, at, c, ['body']); tone(m, at, c, 'note'); }, html: m => `<div${cls('scene-note', m.tone)}>${inline(m.body)}</div>` },
@@ -259,7 +312,7 @@ export const MODULES: Record<string, Mod> = {
   },
   code: {
     check: (m, at, c) => need(m, at, c, ['body']),
-    html: m => `${scalar(m.title) ? `<p class="code-title">${inline(m.title)}</p>` : ''}<pre${cls('code', m.terminal && 'term')}>${String(m.body).replace(/\n+$/, '').split('\n').map(l => `<span${cls(m.diff && diffLine(l))}>${esc(l).replace(/@/g, '&#64;') || ' '}</span>`).join('\n')}</pre>`,
+    html: m => code(m),
   },
   image: {
     check: (m, at, c) => {
@@ -539,7 +592,7 @@ main>section.block+section.block{margin-top:36px;padding-top:34px;border-top:1px
 .sec-no{font:600 13px/1 var(--mono);color:var(--accent)}
 .sec-desc{color:var(--ink2);max-width:840px;margin:0 0 16px}
 .mod+.mod{margin-top:18px}
-.compare .mod+.mod{margin-top:10px}
+.compare .mod+.mod{margin-top:14px}
 .prose{max-width:840px;color:var(--ink2);margin:0}
 .scene-note{margin-top:12px;padding:10px 14px;border-radius:10px;background:var(--surface);border:1px solid var(--line2);font-size:13px;color:var(--ink2)}
 .scene-note.issue{background:var(--issue-soft);border:1px solid color-mix(in srgb,var(--issue) 28%,transparent)}
@@ -668,14 +721,34 @@ svg.graph-lines{position:absolute;inset:0;width:100%;height:100%;pointer-events:
 .note.change .pin{background:var(--change)}
 
 /* 代码与终端 */
-.code-title{font-size:12px;line-height:1;color:var(--ink3);margin:0 0 7px}
-pre.code{margin:0;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:12px 0;font:12.5px/1.75 var(--mono);overflow-x:auto;white-space:pre}
-pre.code>span{display:inline-block;min-width:100%;padding:0 16px}
-pre.code .del{background:var(--issue-soft);color:var(--issue)}
-pre.code .add{background:var(--change-soft);color:var(--change)}
-pre.code.term{background:var(--ink);border-color:var(--ink);color:#e6e9ee}
-pre.code.term .add{background:rgba(43,138,62,.3);color:#b2f2bb}
-pre.code.term .del{background:rgba(201,42,42,.3);color:#ffc9c9}
+figure.code{margin:0;background:var(--card);border-radius:10px;box-shadow:var(--lift);overflow:hidden}
+figure.code>figcaption{display:flex;align-items:center;gap:12px;min-height:34px;padding:5px 14px;background:var(--surface);border-bottom:1px solid var(--line2);font-size:12px;line-height:1.5;color:var(--ink2)}
+.code-name{font-weight:600;min-width:0;overflow-wrap:anywhere}
+.code-name.path{font:500 12px/1.5 var(--mono)}
+.code-name code{background:none;padding:0}
+.code-meta{margin-left:auto;display:flex;gap:10px;align-items:center;flex:none;font:600 11px/1 var(--mono)}
+.code-meta .plus{color:var(--change)}
+.code-meta .minus{color:var(--issue)}
+.code-lang{color:var(--ink3);font-weight:500;letter-spacing:.06em;text-transform:uppercase}
+figure.code>pre{margin:0;padding:12px 0;font:12.5px/1.75 var(--mono);color:var(--ink);overflow-x:auto;white-space:pre;tab-size:2}
+figure.code .ln{display:inline-block;min-width:100%;padding:0 16px}
+figure.code.diff .ln{padding-left:0}
+figure.code.diff .ln::before{content:attr(data-m);display:inline-block;width:34px;text-align:center;font-weight:600;user-select:none}
+figure.code .add{background:var(--change-soft);box-shadow:inset 3px 0 0 var(--change)}
+figure.code .add::before{color:var(--change)}
+figure.code .del{background:var(--issue-soft);box-shadow:inset 3px 0 0 var(--issue);color:var(--ink2)}
+figure.code .del::before{color:var(--issue)}
+.t-c{color:var(--ink3)}
+.t-s,.t-n{color:var(--warn)}
+.t-k{color:var(--info)}
+.t-p{font-weight:600}
+figure.code.term{background:var(--ink);box-shadow:none}
+figure.code.term>figcaption{background:#2a2e37;border-bottom-color:#383d48;color:#b4bac5}
+figure.code.term>pre{color:#a9b0bc}
+figure.code.term .cmd{color:#f4f5f7}
+figure.code.term .t-pr{color:#69db7c;user-select:none}
+figure.code.term .add{background:rgba(43,138,62,.28);color:#b2f2bb}
+figure.code.term .del{background:rgba(201,42,42,.28);color:#ffc9c9}
 
 /* 阶段：时间轴，圆点在轴上；难撤回的阶段用问题色 */
 .phases{display:grid;gap:0 28px}

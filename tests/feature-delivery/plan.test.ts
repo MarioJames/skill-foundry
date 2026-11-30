@@ -75,7 +75,7 @@ describe('方案与设计文档的声明式渲染', () => {
     expect(r.html).toContain('<code>sid</code> <b>加粗</b> <span class="tag ok">改</span> <span class="tag">不改</span> &lt;script&gt;x&lt;/script&gt; ops&#64;example.com');
   });
 
-  test('表格的推荐列整列高亮，单元格可单独标问题；代码块按首字符标增删', () => {
+  test('表格的推荐列整列高亮，单元格可单独标问题；代码块按首字符标增删、终端标出命令行', () => {
     const r = run(workspace(), plan([
       { type: 'table', columns: ['', { name: 'A', sub: '推荐', pick: true }, 'B'], rows: [['回滚', '秒级', { text: '要停机', tone: 'bad' }]] },
       { type: 'code', diff: true, body: 'A=1\n- B=2\n+ B=3\n' },
@@ -84,8 +84,24 @@ describe('方案与设计文档的声明式渲染', () => {
     expect(r.code).toBe(0);
     expect(r.html).toContain('<th class="pick">A<small>推荐</small></th>');
     expect(r.html).toContain('<tr><th>回滚</th><td class="pick">秒级</td><td class="bad">要停机</td></tr>');
-    expect(r.html).toContain('<span>A=1</span>\n<span class="del">- B=2</span>\n<span class="add">+ B=3</span></pre>');
-    expect(r.html).toContain('<pre class="code term">');
+    expect(r.html).toContain('<figure class="code diff"><figcaption><span class="code-meta"><span class="plus">+1</span><span class="minus">−1</span></span></figcaption><pre><span class="ln">A=1</span>\n<span class="ln del" data-m="−">B=2</span>\n<span class="ln add" data-m="+">B=3</span></pre></figure>');
+    expect(r.html).toContain('<figure class="code term"><pre><span class="ln cmd"><span class="t-pr">$</span> ls</span></pre></figure>');
+  });
+
+  test('代码块按语言着色：语言取 lang 或标题的扩展名，认不出时原样输出；标准 diff 的上下文行去掉占位空格', () => {
+    const r = run(workspace(), plan([
+      { type: 'code', title: 'auth-service/.env', body: 'REDIS_URL=redis://auth-redis:6379/0  # 新增\nSESSION_TTL=604800' },
+      { type: 'code', title: '查询', lang: 'sql', body: "select 1 from t where a = 'x' -- 注" },
+      { type: 'code', title: 'src/a.ts', body: 'const u = "http://x/y"; // 说明 <b>' },
+      { type: 'code', title: '说明 a.ts', body: 'const a = 1 // x' },
+      { type: 'code', lang: 'yaml', diff: true, body: ' a:\n-  b: 1\n+  b: 2' },
+    ]));
+    expect([r.code, r.err]).toEqual([0, '']);
+    expect(r.html).toContain('<figcaption><span class="code-name path">auth-service/.env</span></figcaption><pre><span class="ln"><span class="t-p">REDIS_URL</span>=redis://auth-redis:6379/0  <span class="t-c"># 新增</span></span>\n<span class="ln"><span class="t-p">SESSION_TTL</span>=<span class="t-n">604800</span></span></pre>');
+    expect(r.html).toContain('<span class="code-name">查询</span><span class="code-meta"><span class="code-lang">sql</span></span></figcaption><pre><span class="ln"><span class="t-k">select</span> <span class="t-n">1</span> <span class="t-k">from</span> t <span class="t-k">where</span> a = <span class="t-s">&#39;x&#39;</span> <span class="t-c">-- 注</span></span>');
+    expect(r.html).toContain('<span class="t-k">const</span> u = <span class="t-s">&quot;http://x/y&quot;</span>; <span class="t-c">// 说明 &lt;b&gt;</span>');
+    expect(r.html).toContain('<span class="code-name">说明 a.ts</span></figcaption><pre><span class="ln">const a = 1 // x</span>');
+    expect(r.html).toContain('<pre><span class="ln"><span class="t-p">a</span>:</span>\n<span class="ln del" data-m="−">  <span class="t-p">b</span>: <span class="t-n">1</span></span>\n<span class="ln add" data-m="+">  <span class="t-p">b</span>: <span class="t-n">2</span></span></pre>');
   });
 
   test('时序图按参与方位置算方向，关系图把边交给页面脚本', () => {
