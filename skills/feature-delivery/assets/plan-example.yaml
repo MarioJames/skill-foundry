@@ -1,5 +1,5 @@
 # 方案示例：不带页面的重大变更。每种模块各出现一次，实际方案只写用得上的几块，字段说明见 references/plan-modules.md。
-# 渲染：bun <skill-dir>/scripts/plan.ts render --input plan-example.yaml --out <工作区根>/reports/<MMDD>-<主题>.html
+# 渲染：bun <skill-dir>/scripts/plan.ts render --input <工作区根>/reports/<MMDD>-<主题>.yaml --out <工作区根>/reports/<MMDD>-<主题>.html
 title: 会话存储从 Postgres 迁到 Redis
 scope: 商家后台 · 登录会话
 summary: 每次请求都查一次 `sessions` 表，高峰期占掉主库四成连接。改为 Redis 存会话：先双写 7 天，再把读切过去，最后删表；前两步随时能切回，用户不需要重新登录。

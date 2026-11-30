@@ -32,10 +32,10 @@ description: 功能设计、前后端实现、行为变更和功能验收时使�
 - 已完成的功能要对外展示又不能暴露真实页面时，出方案展示页。
 
 ```bash
-bun <skill-dir>/scripts/plan.ts render --input <临时根>/plan.yaml --out <工作区根>/reports/<MMDD>-<主题>.html
+bun <skill-dir>/scripts/plan.ts render --input <工作区根>/reports/<MMDD>-<主题>.yaml --out <工作区根>/reports/<MMDD>-<主题>.html
 ```
 
-退出码 `2` 表示输入有误，stderr 逐条列出位置，改完再渲染。
+退出码 `2` 表示输入有误，stderr 逐条列出位置，改完再渲染。YAML 输入与 HTML 同名放在一起并保留，修订时改它重新渲染。
 
 ## 实现
 

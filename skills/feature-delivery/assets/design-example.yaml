@@ -1,5 +1,5 @@
 # 设计示例：带页面的功能改动。页面全景（journey）、场景对比（compare 里放 page）和各种页面部件各出现一次。
-# 渲染：bun <skill-dir>/scripts/plan.ts render --input design-example.yaml --out <工作区根>/reports/<MMDD>-<主题>.html
+# 渲染：bun <skill-dir>/scripts/plan.ts render --input <工作区根>/reports/<MMDD>-<主题>.yaml --out <工作区根>/reports/<MMDD>-<主题>.html
 title: 订单列表按退款状态筛选
 kind: Design
 scope: 订单中心

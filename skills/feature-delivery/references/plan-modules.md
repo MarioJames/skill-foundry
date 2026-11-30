@@ -3,10 +3,10 @@
 方案和设计文档不手写 HTML。写一份 YAML 声明讲什么，`plan.ts` 校验后渲染成单文件 HTML，版式、样式、编号、目录和验收清单的标记都由脚本生成。
 
 ```bash
-bun <skill-dir>/scripts/plan.ts render --input "$TMP_ROOT/plan.yaml" --out "<工作区根>/reports/<MMDD>-<主题>.html"
+bun <skill-dir>/scripts/plan.ts render --input "<工作区根>/reports/<MMDD>-<主题>.yaml" --out "<工作区根>/reports/<MMDD>-<主题>.html"
 ```
 
-- 输入放任务临时根，`.yaml`、`.yml` 或 `.json` 都行；人读的只有 HTML。修订时改输入重新渲染，不改生成的 HTML。
+- 输入和输出同名放在一起，`.yaml`、`.yml` 或 `.json` 都行。输入是这份文档的源，随文档保留，不放临时根；人读的只有 HTML。修订时改输入重新渲染，不改生成的 HTML。
 - 写错时退出码为 2，stderr 的 `problems` 逐条给出位置（如 `sections[1].modules[0].rows[2]`），不写出文件；按提示改完再渲染。
 - 两份完整示例可以直接渲染对照：[不带页面的方案](../assets/plan-example.yaml)、[带页面的功能设计](../assets/design-example.yaml)。从示例里复制用得上的模块，不要整份照搬。
 
