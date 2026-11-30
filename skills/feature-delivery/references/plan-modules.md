@@ -91,6 +91,8 @@ bun <skill-dir>/scripts/plan.ts render --input "<工作区根>/reports/<MMDD>-<�
 | `footer` | 内容区底部的一行小字，如版权或「Powered by」 |
 | `extends` | 继承另一个外壳的全部区域，再写要改的区域；写了的区域整块替换，不逐项合并 |
 
+名为 `default` 的外壳是兜底：其他外壳没写的区域都取它的，所以各外壳共用的页脚、图标栏只在 `default` 里写一次，不用每个外壳重复。取值顺序是自己写的、`extends` 链上的、`default` 的；某个外壳不要兜底或继承来的区域时，把那个字段写成 `false`。`default` 自己可以只有共用的区域，不必凑齐 `rail` 或 `side`。
+
 | 部件 | 用在 | 画成 |
 | --- | --- | --- |
 | `{ brand, sub }` | `side` | 品牌或当前对象的名称，`sub` 是旁边的小字 |
@@ -102,7 +104,15 @@ bun <skill-dir>/scripts/plan.ts render --input "<工作区根>/reports/<MMDD>-<�
 
 ```yaml
 shells:
-  app:                       # 主应用首页：图标栏 + 面板
+  default:                   # 兜底：各外壳共用的区域只写一次
+    footer: Powered by 示例产品
+  admin:                     # 管理后台：页脚取兜底的
+    side:
+      - { brand: 示例产品, sub: 管理后台 }
+      - { group: 企业管理, items: [数据概览, 成员] }
+      - { user: 示例管理员 }
+  app:                       # 主应用首页：图标栏 + 面板，不要页脚
+    footer: false
     rail:
       - items: [首页, 资源]
       - gap: true
@@ -111,7 +121,7 @@ shells:
       - { brand: 示例产品 }
       - { items: [新对话] }
       - { group: 助理, items: [示例助理] }
-  app-agent:                 # 进入某个助理后：图标栏不变，面板换成话题列表
+  app-agent:                 # 进入某个助理后：图标栏和「不要页脚」都继承，面板换成话题列表
     extends: app
     side:
       - { brand: 示例助理 }
@@ -153,7 +163,7 @@ shells:
 
 - 缺必填字段、未知的模块或部件类型、行列数对不上。
 - `go`、`to`、清单分组的 `section` 指向不存在的步骤或节，`shell` 引用了没声明的外壳，`active` 不在外壳的条目里。
-- 外壳里有未知字段或部件，`extends` 指向不存在的外壳或循环继承，继承后既没有 `rail` 也没有 `side`。
+- 外壳里有未知字段或部件，`extends` 指向不存在的外壳或循环继承，合并兜底和继承后既没有 `rail` 也没有 `side`。
 - `graph` 的边标签超过 8 个汉字宽。
 - YAML 语法错误，给出出错的行号。
 - 清单编号重复，清单项缺操作、预期或验证方式。

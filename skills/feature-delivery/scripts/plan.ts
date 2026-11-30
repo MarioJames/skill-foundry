@@ -132,6 +132,7 @@ function widgets(xs: unknown, c: Ctx) {
 }
 
 // 外壳：从左到右的区域（rail 图标栏、side 侧栏），每个区域由部件从上到下拼成；extends 继承另一个外壳，再按区域覆盖。
+// 名为 default 的外壳是兜底：别的外壳没写的区域都取它的，各外壳共用的页脚、图标栏只写一次；某个外壳不要兜底的区域时写 false。
 // 产品之间的差别靠拼部件表达，同一产品的几种状态靠继承表达，这里不为某个产品加专用字段。
 const SHELL_KEYS = ['extends', 'rail', 'side', 'footer'];
 const SHELL_PARTS: Record<string, string[]> = { rail: ['items', 'gap'], side: ['brand', 'back', 'switch', 'items', 'gap', 'user'] };
@@ -140,9 +141,9 @@ function checkShell(s: unknown, at: string, c: Ctx, raw: Obj) {
   if (!obj(s)) { c.problems.push(`${at} 须为外壳对象`); return; }
   for (const k of Object.keys(s)) if (!SHELL_KEYS.includes(k)) c.problems.push(`${at}.${k} 不是外壳字段，可用 ${SHELL_KEYS.join('/')}；品牌、菜单、用户写成 side 里的部件`);
   if (s.extends !== undefined && !(text(s.extends) && obj(raw[s.extends]))) c.problems.push(`${at}.extends 未定义: ${s.extends}`);
-  if (s.footer !== undefined && !scalar(s.footer)) c.problems.push(`${at}.footer 须为文本`);
+  if (s.footer !== undefined && s.footer !== false && !scalar(s.footer)) c.problems.push(`${at}.footer 须为文本，不要兜底的页脚时写 false`);
   for (const region of Object.keys(SHELL_PARTS)) {
-    if (s[region] === undefined) continue;
+    if (s[region] === undefined || s[region] === false) continue;
     for (const [i, x] of items(s, at, c, region).entries()) {
       const pa = `${at}.${region}[${i}]`, kind = obj(x) ? partKind(x, region) : undefined;
       if (!kind) c.problems.push(`${pa} 须为 ${SHELL_PARTS[region].join('/')} 之一`);
@@ -151,13 +152,14 @@ function checkShell(s: unknown, at: string, c: Ctx, raw: Obj) {
     }
   }
 }
-// 按 extends 链合并：子外壳写了的区域整块替换父外壳的同名区域
-function resolveShell(s: Obj, at: string, c: Ctx, raw: Obj, seen: string[] = []): Obj {
+// 合并顺序：兜底外壳 default → extends 链 → 自己；写了的区域整块替换前面的同名区域，写 false 表示不要这个区域
+function inherit(s: Obj, at: string, c: Ctx, raw: Obj, seen: string[]): Obj {
   const { extends: parent, ...own } = s;
-  if (!text(parent) || !obj(raw[parent])) return own;
+  if (!text(parent) || !obj(raw[parent])) return { ...(seen[0] !== 'default' && obj(raw.default) ? inherit(raw.default, at, c, raw, ['default']) : {}), ...own };
   if (seen.includes(parent)) { c.problems.push(`${at}.extends 循环继承: ${[...seen, parent].join(' → ')}`); return own; }
-  return { ...resolveShell(raw[parent], at, c, raw, [...seen, parent]), ...own };
+  return { ...inherit(raw[parent], at, c, raw, [...seen, parent]), ...own };
 }
+const resolveShell = (s: Obj, at: string, c: Ctx, raw: Obj, seen: string[] = []) => Object.fromEntries(Object.entries(inherit(s, at, c, raw, seen)).filter(([, v]) => v !== false));
 function loadShells(v: unknown, c: Ctx) {
   if (v === undefined) return;
   if (!obj(v)) { c.problems.push('shells 须为「名称: 外壳」对象，直接声明在方案里，不引用外部文件'); return; }
@@ -165,7 +167,8 @@ function loadShells(v: unknown, c: Ctx) {
     checkShell(s, `shells.${k}`, c, v);
     if (!obj(s)) continue;
     const full = resolveShell(s, `shells.${k}`, c, v, [k]);
-    if (!full.rail && !full.side) c.problems.push(`shells.${k} 至少要有 rail 或 side`);
+    if (k === 'default' && s.extends !== undefined) c.problems.push('shells.default 是兜底外壳，不能写 extends');
+    if (k !== 'default' && !full.rail && !full.side) c.problems.push(`shells.${k} 至少要有 rail 或 side`);
     c.shells[k] = full;
   }
 }
@@ -177,6 +180,7 @@ function checkPage(p: unknown, at: string, c: Ctx) {
   if (text(p.shell) && !c.shells[p.shell]) c.problems.push(`${at}.shell 未定义: ${p.shell}，在顶层 shells 里声明`);
   else if (obj(p.shell)) checkShell(p.shell, `${at}.shell`, c, c.shells);
   const shell = shellOf(p, c);
+  if (shell && (p.shell === 'default' || obj(p.shell)) && !shell.rail && !shell.side) c.problems.push(`${at}.shell 没有 rail 或 side，画不成整页`);
   if (shell) for (const a of actives(p)) if (!shellItems(shell).includes(a)) c.problems.push(`${at}.active 不在外壳的 items 里: ${a}`);
   if (p.actions !== undefined) checkParts(list(p.actions), `${at}.actions`, c);
   if (p.tabs !== undefined) checkParts(list(p.tabs), `${at}.tabs`, c);
