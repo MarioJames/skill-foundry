@@ -1,0 +1,240 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { MODULES, WIDGETS } from '../../skills/feature-delivery/scripts/plan';
+
+const SKILL = resolve(import.meta.dir, '../../skills/feature-delivery');
+const CLI = join(SKILL, 'scripts/plan.ts'), REPORT = join(SKILL, 'scripts/report.ts');
+const dirs: string[] = [];
+afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+
+function workspace() {
+  const root = mkdtempSync(join(tmpdir(), 'feature-delivery-plan-')); dirs.push(root);
+  mkdirSync(join(root, 'reports'), { recursive: true });
+  return root;
+}
+function exec(cli: string, input: string, out: string) {
+  const r = Bun.spawnSync({ cmd: [process.execPath, cli, 'render', '--input', input, '--out', out], stdout: 'pipe', stderr: 'pipe' });
+  return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString(), html: existsSync(out) ? readFileSync(out, 'utf8') : '' };
+}
+function run(root: string, data: unknown, name = 'plan.json') {
+  const input = join(root, name);
+  writeFileSync(input, typeof data === 'string' ? data : JSON.stringify(data));
+  return exec(CLI, input, join(root, 'reports/plan.html'));
+}
+const problems = (r: { err: string }): string[] => JSON.parse(r.err).problems;
+const item = (over = {}) => ({ id: 'A1', action: '点击筛选', expect: '只显示 1 条', verify: '浏览器', ...over });
+const plan = (modules: unknown[], over = {}) => ({ title: '方案', summary: '一句话方案', sections: [{ title: '第一节', modules }], checklist: [{ group: '01 · 主路径', items: [item()] }], ...over });
+const shell = { brand: '示例商城', menu: [{ group: '交易', items: ['订单管理'] }] };
+
+describe('方案与设计文档的声明式渲染', () => {
+  test('两份示例都能渲染，并且覆盖全部模块和页面部件', () => {
+    const root = workspace(), seen = new Set<string>(), widgets = new Set<string>();
+    for (const name of ['plan-example.yaml', 'design-example.yaml']) {
+      const r = exec(CLI, join(SKILL, 'assets', name), join(root, `reports/${name}.html`));
+      expect([name, r.code, r.err]).toEqual([name, 0, '']);
+      for (const k of Object.keys(JSON.parse(r.out).modules)) seen.add(k);
+      const raw = readFileSync(join(SKILL, 'assets', name), 'utf8');
+      for (const k of Object.keys(WIDGETS)) if (new RegExp(`- type: ${k}\\b`).test(raw)) widgets.add(k);
+      expect(r.html).toContain('data-check-id="A5"');
+      expect(r.html).not.toContain('undefined');
+    }
+    // html 是兜底模块、image 要真实文件，示例里不示范；cols、tabs、buttons、list、text 这几个部件由下面的用例覆盖
+    expect([...seen].sort()).toEqual(Object.keys(MODULES).filter(k => !['html', 'image'].includes(k)).sort());
+    expect([...widgets]).toEqual(expect.arrayContaining(Object.keys(WIDGETS).filter(k => !['cols', 'tabs', 'buttons', 'list', 'text'].includes(k))));
+  });
+
+  test('模块参考写到了每一种模块和部件', () => {
+    const doc = readFileSync(join(SKILL, 'references/plan-modules.md'), 'utf8');
+    for (const k of [...Object.keys(MODULES), ...Object.keys(WIDGETS)]) expect([k, doc.includes(`\`${k}\``)]).toEqual([k, true]);
+  });
+
+  test('一屏方案不出目录，三节起才有；待拍板全部已定时标题改为已定', () => {
+    const root = workspace();
+    const one = run(root, plan([{ type: 'text', body: '正文' }], { decisions: [{ id: 'D1', question: '留不留？', recommend: '不留', cost: '要补装一次' }] }));
+    expect(one.code).toBe(0);
+    expect(one.html).not.toContain('<nav class="toc">');
+    expect(one.html).toContain('<h2>待拍板</h2>'); expect(one.html).toContain('推荐：不留'); expect(one.html).toContain('class="cost"');
+    const sections = [1, 2, 3].map(i => ({ title: `第 ${i} 节：说明`, modules: [{ type: 'text', body: '正文' }] }));
+    const three = run(root, plan([], { sections, decisions: [{ id: 'D1', question: '留不留？', decided: '不留' }] }));
+    expect(three.html).toContain('<nav class="toc">'); expect(three.html).toContain('<b>02</b>第 2 节</a>');
+    expect(three.html).toContain('<h2>已定</h2>'); expect(three.html).toContain('已定：不留');
+  });
+
+  test('行内写法转成标记，其余文本转义，邮箱的 @ 写成实体', () => {
+    const r = run(workspace(), plan([{ type: 'text', body: '`sid` **加粗** [[ok:改]] [[不改]] <script>x</script> ops@example.com' }]));
+    expect(r.html).toContain('<code>sid</code> <b>加粗</b> <span class="tag ok">改</span> <span class="tag">不改</span> &lt;script&gt;x&lt;/script&gt; ops&#64;example.com');
+  });
+
+  test('表格的推荐列整列高亮，单元格可单独标问题；代码块按首字符标增删', () => {
+    const r = run(workspace(), plan([
+      { type: 'table', columns: ['', { name: 'A', sub: '推荐', pick: true }, 'B'], rows: [['回滚', '秒级', { text: '要停机', tone: 'bad' }]] },
+      { type: 'code', diff: true, body: 'A=1\n- B=2\n+ B=3\n' },
+      { type: 'code', terminal: true, body: '$ ls' },
+    ]));
+    expect(r.code).toBe(0);
+    expect(r.html).toContain('<th class="pick">A<small>推荐</small></th>');
+    expect(r.html).toContain('<tr><th>回滚</th><td class="pick">秒级</td><td class="bad">要停机</td></tr>');
+    expect(r.html).toContain('<span>A=1</span>\n<span class="del">- B=2</span>\n<span class="add">+ B=3</span></pre>');
+    expect(r.html).toContain('<pre class="code term">');
+  });
+
+  test('时序图按参与方位置算方向，关系图把边交给页面脚本', () => {
+    const r = run(workspace(), plan([
+      { type: 'sequence', actors: ['甲', '乙', '丙'], steps: [{ from: '甲', to: '丙', text: '去' }, { from: '丙', to: '乙', text: '回', tone: 'new' }, { note: '完成', at: '乙' }] },
+      { type: 'graph', nodes: [{ id: 'a', col: 1, title: '起' }, { id: 'b', col: 2, title: '止', tone: 'new' }], edges: [{ from: 'a', to: 'b', label: '切换', tone: 'new' }] },
+    ]));
+    expect(r.code).toBe(0);
+    expect(r.html).toContain('<div class="msg" style="--a:1;--b:3"><span>去</span>');
+    expect(r.html).toContain('<div class="msg new back" style="--a:2;--b:3"><span>回</span>');
+    expect(r.html).toContain('class="seq-note" style="--a:2"');
+    expect(r.html).toContain('data-edges="[{&quot;from&quot;:&quot;a&quot;,&quot;to&quot;:&quot;b&quot;,&quot;label&quot;:&quot;切换&quot;,&quot;tone&quot;:&quot;new&quot;}]"');
+    expect(r.html).toContain('<script>');
+    expect(run(workspace(), plan([{ type: 'text', body: '无连线' }])).html).not.toContain('<script>');
+  });
+
+  test('页面块：外壳按名字引用，当前菜单高亮，部件带标注、跳转和弹层', () => {
+    const page = {
+      type: 'page', app: '商家后台', url: '/orders', shell: 'merchant', active: '订单管理', title: '订单列表', actions: [{ text: '新建', primary: true }], tabs: [{ text: '全部', on: true }, '草稿'],
+      body: [
+        { type: 'tabs', items: [{ text: '列表', on: true }, '看板'] },
+        { type: 'cols', widths: '2fr 1fr', cols: [[{ type: 'list', items: [{ title: 'SO-1', desc: '李**', tag: '[[no:退款失败]]', meta: '2 分钟前' }] }], [{ type: 'text', text: '侧栏' }]] },
+        { type: 'buttons', mark: 'change', pin: 2, items: ['取消', { text: '删除', danger: true }] },
+      ],
+      overlay: { kind: 'dialog', title: '确认删除', body: [{ type: 'text', text: '删除后不可恢复' }], actions: ['取消', { text: '删除', danger: true }] },
+    };
+    const r = run(workspace(), plan([page], { shells: { merchant: shell } }));
+    expect([r.code, r.err]).toEqual([0, '']);
+    expect(r.html).toContain('<div class="shell-item on">订单管理</div>');
+    expect(r.html).toContain('<span class="btn primary">新建</span>');
+    expect(r.html).toContain('<div class="wcols" style="grid-template-columns:2fr 1fr">');
+    expect(r.html).toContain('<div class="mk change"><span class="pin">2</span><div class="wbtns">');
+    expect(r.html).toContain('<div class="shell-dialog"><div class="pane-head"><span>确认删除</span>');
+  });
+
+  test('不带外壳的页面也能画页头和弹层，按钮和页签可以单独标注', () => {
+    const r = run(workspace(), plan([{
+      type: 'page', app: '管理后台', url: '/members', title: '成员管理', tabs: [{ text: '全部', on: true }, { text: '已删除', mark: 'change', pin: 1 }],
+      overlay: { kind: 'dialog', title: '删除成员', body: [{ type: 'text', text: '删除后不可恢复' }], actions: ['取消', { text: '删除', danger: true, mark: 'issue', pin: 2 }] },
+    }]));
+    expect([r.code, r.err]).toEqual([0, '']);
+    expect(r.html).toContain('<h4>成员管理</h4>');
+    expect(r.html).toContain('<span class="mki change"><span class="pin">1</span>已删除</span>');
+    expect(r.html).toContain('<div class="pane-box dialog"><div class="pane-head"><span>删除成员</span>');
+    expect(r.html).toContain('<span class="btn danger mki issue"><span class="pin">2</span>删除</span>');
+    expect(r.html).not.toContain('<div class="shell-mask">');
+  });
+
+  test('待拍板可写另一做法；清单分组引用节时取节的编号和标题；四个阶段改为逐行', () => {
+    const phase = (title: string) => ({ title, action: '动作', verify: '验证', rollback: '回滚' });
+    const sections = [{ title: '状态', modules: [{ type: 'text', body: 'x' }] }, { id: 'del', title: '删除确认：弹窗', modules: [{ type: 'phases', phases: ['一', '二', '三', '四'].map(phase) }] }];
+    const r = run(workspace(), plan([], { sections, decisions: [{ id: 'D1', question: '占不占席位？', recommend: '不占', alt: '仍然计费' }], checklist: [{ section: 'del', items: [item()] }, { group: '不变行为', items: [item({ id: 'A2' })] }] }));
+    expect([r.code, r.err]).toEqual([0, '']);
+    expect(r.html).toContain('<span class="cost alt">仍然计费</span>');
+    expect(r.html).toContain('<tr class="group"><td colspan="4">02 · 删除确认 · 1 项</td></tr>');
+    expect(r.html).toContain('<div class="phases rows">');
+    expect(problems(run(workspace(), plan([{ type: 'text', body: 'x' }], { checklist: [{ section: 'nope', items: [item()] }] }))).some(p => p.includes('section 不是任何一节的 id: nope'))).toBe(true);
+  });
+
+  test('关系图的边可以标为要移除，标签过长时拦下', () => {
+    const nodes = [{ id: 'a', col: 1, title: '正常' }, { id: 'b', col: 2, title: '已清除' }];
+    const ok = run(workspace(), plan([{ type: 'graph', nodes, edges: [{ from: 'a', to: 'b', label: '直接硬删', tone: 'gone' }] }]));
+    expect(ok.code).toBe(0); expect(ok.html).toContain('&quot;tone&quot;:&quot;gone&quot;'); expect(ok.html).toContain('data-node="b" data-col="2"');
+    expect(problems(run(workspace(), plan([{ type: 'graph', nodes, edges: [{ from: 'a', to: 'b', label: '满 30 天后由定时任务清除' }] }]))).some(p => p.includes('最多 8 个汉字宽'))).toBe(true);
+  });
+
+  test('外壳可以放在单独的文件里，按相对方案文件的路径引用', () => {
+    const root = workspace();
+    writeFileSync(join(root, 'shells.yaml'), 'merchant:\n  brand: 示例商城\n  menu:\n    - items: [订单管理]\n');
+    const yaml = 'title: 方案\nsummary: 一句话\nshells: ./shells.yaml\nsections:\n  - title: 页面\n    modules:\n      - type: page\n        shell: merchant\n        active: 订单管理\n        body:\n          - { type: ghost, text: 内容区 }\nchecklist:\n  - items:\n      - { id: A1, action: 打开, expect: 可见, verify: 浏览器 }\n';
+    const r = run(root, yaml, 'plan.yaml');
+    expect([r.code, r.err]).toEqual([0, '']);
+    expect(r.html).toContain('<div class="shell-brand">示例商城</div>');
+    expect(problems(run(root, yaml.replace('./shells.yaml', './none.yaml'), 'plan.yaml')).some(p => p.includes('shells 文件不存在'))).toBe(true);
+  });
+
+  test('截图按相对输出文件的路径引用，路径按 URL 编码；兜底模块原样输出', () => {
+    const root = workspace();
+    mkdirSync(join(root, 'evidence/task'), { recursive: true });
+    writeFileSync(join(root, 'evidence/task/list empty.png'), 'png');
+    const r = run(root, plan([{ type: 'image', src: '../evidence/task/list empty.png', caption: '列表为空时的页面' }, { type: 'html', html: '<svg id="custom"></svg>' }]));
+    expect([r.code, r.err]).toEqual([0, '']);
+    expect(r.html).toContain('<img src="../evidence/task/list%20empty.png" alt="列表为空时的页面" loading="lazy">');
+    expect(r.html).toContain('<svg id="custom"></svg>');
+    expect(problems(run(root, plan([{ type: 'image', src: join(root, 'evidence/task/list empty.png'), caption: '图' }]))).some(p => p.includes('须为相对输出文件的路径'))).toBe(true);
+  });
+
+  test('YAML 语法错误给出行号和常见原因', () => {
+    const r = run(workspace(), 'title: 方案\nsummary: 一句话\nnotice: 页面只写 shell: 名字\nsections: []\n', 'plan.yaml');
+    expect(r.code).toBe(2);
+    expect(JSON.parse(r.err).message).toContain('第 3 行附近');
+  });
+
+  test('写错的输入逐条指出位置，不写出文件', () => {
+    const root = workspace();
+    const r = run(root, plan([
+      { type: 'chart' },
+      { type: 'table', columns: ['a', 'b'], rows: [['只有一格']] },
+      { type: 'flow', steps: [{ title: '只有一步' }] },
+      { type: 'page', shell: 'nope', body: [{ type: 'chips', items: [{ text: '去下一步', go: 'p9' }] }, { type: 'slider' }] },
+      { type: 'layers', layers: [{ name: '服务', nodes: [{ title: 'auth', to: 'missing' }] }] },
+      { type: 'image', src: 'shots/none.png', caption: '截图' },
+      { type: 'sequence', actors: ['甲', '乙'], steps: [{ from: '甲', to: '丁', text: '去' }] },
+    ], { checklist: [{ items: [item(), item({ expect: '' })] }] }));
+    expect(r.code).toBe(2); expect(r.html).toBe('');
+    const ps = problems(r);
+    const has = (...parts: string[]) => ps.some(p => parts.every(x => p.includes(x)));
+    expect(has('modules[0].type', 'graph')).toBe(true);
+    expect(has('modules[1].rows[0]', '2 格')).toBe(true);
+    expect(has('modules[2].steps', '至少 2 项')).toBe(true);
+    expect(has('modules[3].shell', '未定义: nope')).toBe(true);
+    expect(has('modules[3].body[1].type', 'toolbar')).toBe(true);
+    expect(has('go', '不存在的 id: p9')).toBe(true);
+    expect(has('modules[4]', '不存在的 id: missing')).toBe(true);
+    expect(has('modules[5].src 不存在')).toBe(true);
+    expect(has('modules[6].steps[0]', 'actors')).toBe(true);
+    expect(has('checklist[0].items[1].expect 必填')).toBe(true);
+    expect(has('checklist[0].items[1].id 重复')).toBe(true);
+  });
+
+  test('验收清单必填，对外展示页可免；页面全景必须带外壳', () => {
+    const root = workspace();
+    expect(problems(run(root, plan([{ type: 'text', body: 'x' }], { checklist: undefined }))).some(p => p.includes('checklist 必填'))).toBe(true);
+    const show = run(root, plan([{ type: 'text', body: 'x' }], { checklist: undefined, showcase: true }));
+    expect(show.code).toBe(0); expect(show.html).toContain('Showcase'); expect(show.html).not.toContain('id="checklist"');
+    const bare = run(root, plan([{ type: 'journey', steps: [{ id: 'p1', title: '列表', caption: '进入', page: { body: [{ type: 'ghost', text: '内容' }] } }] }]));
+    expect(problems(bare).some(p => p.includes('须带 shell'))).toBe(true);
+  });
+
+  test('渲染出的清单能被验收报告核对：分组、异常场景和缺项拦截都生效', () => {
+    const root = workspace();
+    mkdirSync(join(root, 'reports/task'), { recursive: true });
+    expect(exec(CLI, join(SKILL, 'assets/plan-example.yaml'), join(root, 'reports/plan.html')).code).toBe(0);
+    const check = (id: string) => ({ id, title: `检查 ${id}`, status: 'pass', expected: `预期 ${id}`, observation: '与预期一致' });
+    const report = (ids: string[]) => {
+      const input = join(root, 'result.json');
+      writeFileSync(input, JSON.stringify({ title: '验收', summary: '全部通过', checklist: '../plan.html', checks: ids.map(check) }));
+      return exec(REPORT, input, join(root, 'reports/task/REPORT.html'));
+    };
+    const full = report(['A1', 'A2', 'A3', 'A4', 'A5']);
+    expect([full.code, full.err]).toEqual([0, '']);
+    expect(full.html).toContain('双写'); expect(full.html).toContain('异常场景');
+    const missing = report(['A1', 'A2', 'A3', 'A4']);
+    expect(missing.code).toBe(2);
+    expect(JSON.parse(missing.err).problems.some((p: string) => p.includes('A5'))).toBe(true);
+  });
+
+  test('方案文档与验收报告共用的色板和字体取值一致', () => {
+    const root = workspace();
+    mkdirSync(join(root, 'reports/task'), { recursive: true });
+    const tokens = (html: string) => new Map([...html.match(/:root\{([\s\S]*?)\n?\}/)![1].matchAll(/(--[a-z0-9-]+):([^;}]+)/g)].map(m => [m[1], m[2].trim()]));
+    const a = tokens(run(root, plan([{ type: 'text', body: 'x' }])).html);
+    const input = join(root, 'result.json');
+    writeFileSync(input, JSON.stringify({ title: '验收', summary: '通过', checks: [{ id: '1', title: '项', status: 'pass', observation: '一致' }] }));
+    const b = tokens(exec(REPORT, input, join(root, 'reports/task/REPORT.html')).html);
+    const shared = [...b.keys()].filter(k => a.has(k));
+    expect(shared).toEqual(expect.arrayContaining(['--paper', '--ink', '--line', '--card', '--accent', '--issue', '--change', '--mono', '--serif', '--sans']));
+    for (const k of shared) expect([k, b.get(k)]).toEqual([k, a.get(k)]);
+  });
+});

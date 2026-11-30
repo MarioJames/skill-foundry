@@ -63,7 +63,7 @@ export function validate(data: any, outDir: string): string[] {
   return problems;
 }
 
-// 设计文档的验收清单：每项一行 data-check-id，场景分组行为 <tr class="group">，异常场景在行内带 class="edge"
+// 方案和设计文档（plan.ts 渲染）的验收清单：每项一行 data-check-id，场景分组行为 <tr class="group">，异常场景在行内带 class="edge"
 export function readChecklist(file: string): Checklist {
   const html = readFileSync(file, 'utf8');
   const ids = [...new Set([...html.matchAll(/\bdata-check-id="([^"]+)"/g)].map(m => m[1]))];
@@ -211,7 +211,7 @@ ${sections}
 `;
 }
 
-// 视觉语言与 assets/design-template.html 同一套：纸面网格底、墨色细线框、衬线标题、等宽注记；改色板或字体时两处一起改
+// 视觉语言与 plan.ts 同一套：纸面网格底、墨色细线框、衬线标题、等宽注记；改色板或字体时两处一起改，测试会核对
 const CSS = `
 :root{color-scheme:light;
   --paper:#f4f2ec;--ink:#1f1f1c;--ink2:#55534c;--ink3:#8b887e;--line:#c9c5b9;--line2:#e3e0d6;--card:#fffefb;

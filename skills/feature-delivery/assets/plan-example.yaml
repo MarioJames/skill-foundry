@@ -1,0 +1,212 @@
+# 方案示例：不带页面的重大变更。每种模块各出现一次，实际方案只写用得上的几块，字段说明见 references/plan-modules.md。
+# 渲染：bun <skill-dir>/scripts/plan.ts render --input plan-example.yaml --out <工作区根>/reports/<MMDD>-<主题>.html
+title: 会话存储从 Postgres 迁到 Redis
+scope: 商家后台 · 登录会话
+summary: 每次请求都查一次 `sessions` 表，高峰期占掉主库四成连接。改为 Redis 存会话：先双写 7 天，再把读切过去，最后删表；前两步随时能切回，用户不需要重新登录。
+brief:
+  影响范围: "**auth-service** 改会话读写；**部署清单**新增 Redis；gateway、orders-api、admin-api 不改代码。"
+  这次不做: 不改登录方式和 Cookie 格式，不迁旧会话，不动 `users` 表。
+  难撤回与回滚: 只有第 3 阶段删表难撤回，删前导出备份；第 1、2 阶段改一个配置即可切回。
+notice: 示例数据。实际方案换成当前系统的真实名称和取值。
+
+decisions:
+  - id: D1
+    question: 旧会话要不要迁到 Redis？
+    recommend: 不迁，双写 7 天后自然覆盖
+    why: 会话有效期就是 7 天，双写满 7 天后 Redis 里已有全部有效会话。
+    cost: 切读要等满 7 天，整体工期多一周。
+  - id: D2
+    question: 第 3 阶段什么时候删 `sessions` 表？
+    recommend: 读切换稳定运行 14 天后
+    why: 覆盖两个完整的周高峰，期间一直保留切回的退路。
+    cost: 主库多保留 14 天约 2.1 GB 的表和它的写入压力。
+
+sections:
+  - title: 方案对比：怎么切过去
+    desc: 三种做法都能完成迁移，差别在用户是否受影响和出问题时能否退回。
+    modules:
+      - type: table
+        columns:
+          - ""
+          - { name: A · 双写后切读, sub: 推荐, pick: true }
+          - B · 停机一次迁完
+          - C · 直接切换，旧会话作废
+        rows:
+          - [用户影响, 无感知, 停机约 20 分钟, { text: 全部用户重新登录, tone: bad }]
+          - [回滚, 改配置切回，秒级, 要再停机一次回导, { text: 切回后新会话丢失, tone: bad }]
+          - [工期, 3 周，含 7 天双写, 1 周, 3 天]
+          - [额外成本, 双写期间每次登录多写一次, 迁移脚本和停机窗口, 无]
+
+  - id: map
+    title: 全貌：会话读写经过哪里
+    desc: 只有 auth-service 直接读写会话；其他服务经它校验，所以改动集中在一处。
+    modules:
+      - type: facts
+        items:
+          - { label: 有效会话, value: 18 万, note: 每条约 120 字节 }
+          - { label: 高峰占用主库连接, value: 40%, note: 切读后降到 5% 以下 }
+          - { label: Redis 内存上限, value: 128 MB, note: 估算 22 MB 的三倍余量再取整 }
+      - type: layers
+        layers:
+          - name: 入口
+            nodes:
+              - { title: gateway, desc: 转发 Cookie，不解析会话 }
+          - name: 服务
+            nodes:
+              - { title: auth-service, desc: 会话读写改走 SessionStore 接口, tone: new, to: config }
+              - { title: orders-api, desc: 调 auth-service 校验，不变 }
+              - { title: admin-api, desc: 调 auth-service 校验，不变 }
+          - name: 存储
+            nodes:
+              - { title: Postgres · sessions, desc: 第 3 阶段删除, tone: gone, to: phases }
+              - { title: "Redis · sess:{sid}", desc: 新增，带 7 天过期, tone: new, to: fields }
+
+  - title: 流程：双写期间的一次登录
+    modules:
+      - type: flow
+        steps:
+          - { who: 用户, title: 提交账号密码, desc: 经 gateway 到 auth-service。 }
+          - { who: auth-service, title: 写 sessions 表, desc: 与现状相同，仍是读取来源。 }
+          - { who: auth-service, title: 再写 Redis, desc: 失败只记日志，不影响登录。, tone: new }
+          - { who: 用户, title: 拿到 Cookie, desc: 格式和有效期不变。 }
+
+  - title: 时序：读切换后的一次请求
+    desc: 读走 Redis，未命中时回查一次 Postgres 并补写，保证切换当下没有用户掉线。
+    modules:
+      - type: sequence
+        actors: [orders-api, auth-service, Redis, Postgres]
+        steps:
+          - { from: orders-api, to: auth-service, text: 校验 sid }
+          - { from: auth-service, to: Redis, text: "GET sess:{sid}", tone: new }
+          - { from: Redis, to: auth-service, text: 未命中, tone: new }
+          - { from: auth-service, to: Postgres, text: 查 sessions 表 }
+          - { from: Postgres, to: auth-service, text: user_id=1042，剩余 3 天 }
+          - { from: auth-service, to: Redis, text: SETEX 补写，过期 3 天, tone: new }
+          - { from: auth-service, to: orders-api, text: 有效，user_id=1042 }
+          - { note: 下次请求直接命中 Redis, at: auth-service }
+
+  - title: 状态：SESSION_STORE 的三个取值
+    desc: 配置键的取值就是迁移所处的阶段，虚线是本次新增的切换路径。
+    modules:
+      - type: graph
+        nodes:
+          - { id: pg, col: 1, title: postgres, desc: 现状：读写都在 Postgres }
+          - { id: dual, col: 2, title: dual, desc: 双写，读取位置由 SESSION_READ 决定, tone: new }
+          - { id: redis, col: 3, title: redis, desc: 读写都在 Redis, tone: new }
+          - { id: drop, col: 4, title: 删除 sessions 表, desc: 不能再切回, tone: end }
+        edges:
+          - { from: pg, to: dual, label: 阶段 1, tone: new }
+          - { from: dual, to: redis, label: 阶段 3, tone: new }
+          - { from: redis, to: drop, label: 导出备份后 }
+          - { from: dual, to: pg, label: 回滚 }
+
+  - id: config
+    title: 左右对比：auth-service 的配置
+    modules:
+      - type: compare
+        before:
+          caption: 会话只在 Postgres
+          modules:
+            - type: code
+              title: auth-service/.env
+              diff: true
+              body: |
+                DATABASE_URL=postgres://auth-db:5432/auth
+                SESSION_TTL=7d
+                - SESSION_STORE=postgres
+        after:
+          caption: 按阶段切换，一个键决定读写位置
+          modules:
+            - type: code
+              title: auth-service/.env
+              diff: true
+              body: |
+                DATABASE_URL=postgres://auth-db:5432/auth
+                SESSION_TTL=7d
+                + SESSION_STORE=dual          # 阶段 1：双写，读 Postgres
+                + SESSION_READ=postgres       # 阶段 2 改为 redis
+                + REDIS_URL=redis://auth-redis:6379/0
+        keep: 不变：Cookie 名 `sid`、有效期 7 天、退出登录即时失效。
+      - type: code
+        title: 阶段 2 切读后核对回查比例
+        terminal: true
+        body: |
+          $ redis-cli -h auth-redis info keyspace
+          db0:keys=181204,expires=181204,avg_ttl=302400000
+          $ curl -s auth-service:8080/metrics | grep session_fallback_ratio
+          session_fallback_ratio 0.0007
+
+  - id: fields
+    title: 字段变更：会话记录
+    modules:
+      - type: table
+        columns:
+          - 字段
+          - { name: 现状, sub: Postgres · sessions }
+          - { name: 改后, sub: "Redis · sess:{sid}", pick: true }
+          - 兼容与迁移
+        rows:
+          - ["`sid`", "主键，`text`", "键名的一部分，`sess:9f3c…e1`", 取值不变，Cookie 不受影响]
+          - ["`user_id`", "`bigint`，1042", "哈希字段 `uid`，\"1042\"", 读出后转回整数]
+          - ["`expires_at`", "`timestamptz`，定时任务清理", 键的过期时间，到期自动删除, 清理任务在第 3 阶段下线]
+          - ["`user_agent`", "`text`", { text: 不再保存, tone: bad }, 没有读取方；设备管理功能上线时再加]
+      - type: fold
+        summary: 支撑细节：容量估算
+        modules:
+          - type: text
+            body: 有效会话约 18 万条，每条约 120 字节，合计约 22 MB；按三倍余量给 Redis 配 128 MB 上限，内存到 70% 告警。
+
+  - id: phases
+    title: 阶段：三步切换
+    modules:
+      - type: phases
+        phases:
+          - when: 第 1 周
+            title: 双写
+            action: 部署 Redis，`SESSION_STORE=dual`
+            verify: 7 天后两边有效会话数相差不超过 1%
+            rollback: 改回 `postgres`，无数据损失
+          - when: 第 2～3 周
+            title: 读切到 Redis
+            action: "`SESSION_READ=redis`，未命中回查"
+            verify: 回查比例一天内降到 0.1% 以下，主库连接下降
+            rollback: 改回 `postgres`，秒级生效
+          - when: 稳定 14 天后
+            title: 停写并删表
+            hard: true
+            gate: 需你授权
+            action: "`SESSION_STORE=redis`，导出后删 `sessions`"
+            verify: 登录、校验、退出全流程通过
+            rollback: 从导出文件恢复表，期间新会话需重新登录
+
+  - title: 影响与风险
+    modules:
+      - type: table
+        columns: [对象, 是否改动, 改什么, 谁受影响]
+        rows:
+          - [auth-service, "[[ok:改]]", 会话读写抽成 SessionStore，新增 Redis 实现, 后端]
+          - [部署清单, "[[ok:改]]", "新增 `auth-redis`，开启持久化", 运维]
+          - [监控, "[[ok:改]]", 新增 Redis 内存和回查比例告警, 值班]
+          - [gateway、orders-api、admin-api, "[[不改]]", 校验接口的入参和返回不变, 无]
+          - [登录用户, "[[不改]]", Cookie 与有效期不变, 无感知]
+      - type: table
+        columns: [失败模式, 触发条件, 影响, 应对]
+        rows:
+          - [Redis 不可用, 实例重启或网络中断, 阶段 2 之后全部请求校验失败, 阶段 2 保留回查 Postgres；阶段 3 前开启持久化和副本]
+          - [内存写满, 会话数超过估算的三倍, 新登录失败, 淘汰策略设为拒绝写入，内存到 70% 告警]
+      - type: note
+        tone: info
+        body: 运维联系人 ops@example.com 在阶段 2 切读当天值守。
+
+checklist:
+  - group: 阶段 1 · 双写
+    items:
+      - { id: A1, action: 双写开启后用测试账号登录, expect: sessions 表新增 1 行，Redis 出现同一 sid 的键，剩余过期时间在 7 天以内, verify: 数据核对 }
+      - { id: A2, edge: true, action: 停掉 Redis 后登录, expect: 登录成功，auth-service 日志有 1 条 Redis 写入失败, verify: 接口 / 日志 }
+  - group: 阶段 2 · 读切到 Redis
+    items:
+      - { id: A3, action: 删除 Redis 中某个有效 sid 后带它请求订单列表, expect: 返回 200，Redis 中该键被补写，过期时间等于原会话剩余时间, verify: 接口 / 数据核对 }
+      - { id: A4, action: 把 SESSION_READ 改回 postgres, expect: 已登录用户请求仍返回 200，不需要重新登录, verify: 接口 }
+  - group: 不变行为
+    items:
+      - { id: A5, action: 退出登录后用原 Cookie 请求, expect: 返回 401，Redis 与 sessions 表中该 sid 都已删除, verify: 接口 / 数据核对 }

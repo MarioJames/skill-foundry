@@ -1,0 +1,199 @@
+# 设计示例：带页面的功能改动。页面全景（journey）、场景对比（compare 里放 page）和各种页面部件各出现一次。
+# 渲染：bun <skill-dir>/scripts/plan.ts render --input design-example.yaml --out <工作区根>/reports/<MMDD>-<主题>.html
+title: 订单列表按退款状态筛选
+kind: Design
+scope: 订单中心
+summary: 客服要快速找出退款失败的订单回访。在订单列表的筛选栏下加一排退款状态标签，沿用列表已有的标签筛选组件和 URL 参数同步；数据与文案取自当前订单列表。
+notice: 界面为线框示意，保留真实布局、数据和文案，不代表最终视觉样式。
+
+# 外壳声明一次，页面用名字引用。产品线有标准外壳文件时写成路径：shells: <相对本文件的路径>.yaml
+shells:
+  merchant:
+    brand: 示例商城
+    sub: 商家后台
+    menu:
+      - { group: 交易, items: [数据概览, 订单管理, 售后服务] }
+      - { group: 商品, items: [商品列表, 库存] }
+      - { group: 设置, items: [店铺设置] }
+    user: 客服 · 小周
+
+decisions:
+  - id: D1
+    question: 「退款失败」是否单独作为筛选项？
+    recommend: 单独列出
+    why: 回访的就是这一类，并入「退款中」会让客服再翻一遍。
+
+sections:
+  - title: 功能示意：退款状态流转
+    desc: 筛选项与状态一一对应，绿色虚线为本次新增可筛选的状态。
+    modules:
+      - type: flow
+        steps:
+          - { who: 买家, title: 申请退款, desc: 订单进入「待退款」。 }
+          - { who: 客服, title: 审核, desc: 通过后进入「退款中」。 }
+          - { who: 支付渠道, title: 退款中, desc: 渠道回调决定结果。 }
+          - { who: 结果, title: 已退款 / 退款失败, desc: 「退款失败」需客服回访。, tone: new }
+
+  - title: 页面全景：从菜单到登记回访
+    desc: 功能在「订单管理 / 订单列表」的筛选栏下方；客服从左侧菜单进入，点状态标签在当前页筛出结果，再从订单行打开回访抽屉。
+    modules:
+      - type: journey
+        steps:
+          - id: p1
+            title: 订单列表
+            caption: 从左侧「订单管理」进入，点「退款失败」
+            page:
+              app: 商家后台
+              url: /orders
+              shell: merchant
+              active: 订单管理
+              crumb: 订单管理 / **订单列表**
+              title: 订单列表
+              desc: 查看和处理店铺订单
+              actions: [导出]
+              tabs: [{ text: 订单列表, on: true }, 发货单, 评价]
+              body:
+                - type: toolbar
+                  items: [{ input: 搜索订单号或买家 }, { select: 下单日期 }]
+                - type: chips
+                  mark: change
+                  items: [全部, 待退款, 退款中, 已退款, { text: 退款失败 (1), go: p2 }]
+                - type: table
+                  columns: [订单号, 买家, 金额, 状态]
+                  rows:
+                    - ["`SO-240611-0832`", 王**, ¥129.00, "[[已完成]]"]
+                    - ["`SO-240611-0827`", 李**, ¥58.50, "[[no:退款失败]]"]
+                    - ["`SO-240611-0819`", 陈**, ¥310.00, "[[info:退款中]]"]
+          - id: p2
+            title: 筛选结果
+            caption: 同一页只留退款失败的订单，URL 带 refund=failed；点订单行登记回访
+            page:
+              app: 商家后台
+              url: /orders?refund=failed
+              shell: merchant
+              active: 订单管理
+              crumb: 订单管理 / **订单列表**
+              title: 订单列表
+              body:
+                - type: chips
+                  items: [全部, 待退款, 退款中, 已退款, { text: 退款失败 (1), on: true }]
+                - type: table
+                  columns: [订单号, 买家, 金额, 状态]
+                  rows:
+                    - [{ text: "`SO-240611-0827`", go: p3 }, 李**, ¥58.50, "[[no:退款失败]]"]
+          - id: p3
+            title: 回访抽屉
+            caption: 在当前页右侧打开，登记后回到筛选结果
+            page:
+              app: 商家后台
+              url: /orders?refund=failed&order=SO-240611-0827
+              shell: merchant
+              active: 订单管理
+              crumb: 订单管理 / **订单列表**
+              title: 订单列表
+              body:
+                - type: ghost
+                  text: 订单列表（与上一步相同）
+                  height: 300
+              overlay:
+                kind: drawer
+                title: 回访 · SO-240611-0827
+                body:
+                  - type: alert
+                    tone: "no"
+                    text: 退款失败：渠道返回「收款账户异常」，2024-06-11 14:02
+                  - type: kv
+                    items: { 买家: 李**, 退款金额: ¥58.50, 支付渠道: 示例支付 }
+                  - type: form
+                    fields:
+                      - { label: 回访结果, type: select, value: 已联系，买家更换收款账户, required: true }
+                      - { label: 备注, type: textarea, placeholder: 选填，最多 200 字 }
+                      - { label: 重新发起退款, type: switch, on: true }
+                actions: [取消, { text: 保存, primary: true }]
+
+  - title: 客服筛出退款失败的订单
+    desc: 客服小周每天上午回访退款失败的买家。现在要按日期翻完整个列表，逐条看状态列。
+    modules:
+      - type: compare
+        before:
+          caption: 只能按关键词和日期筛
+          modules:
+            - type: page
+              app: 商家后台
+              url: /orders
+              body:
+                - type: toolbar
+                  mark: issue
+                  pin: 1
+                  items: [{ input: 搜索订单号或买家 }, { select: 下单日期 }, spacer, { button: 导出 }]
+                - type: table
+                  columns: [订单号, 买家, 状态]
+                  rows:
+                    - ["`SO-240611-0832`", 王**, "[[已完成]]"]
+                    - ["`SO-240611-0827`", 李**, "[[no:退款失败]]"]
+                    - ["`SO-240611-0819`", 陈**, "[[info:退款中]]"]
+        after:
+          caption: 多一排退款状态标签
+          modules:
+            - type: page
+              app: 商家后台
+              url: /orders?refund=failed
+              body:
+                - type: toolbar
+                  items: [{ input: 搜索订单号或买家 }, { select: 下单日期 }, spacer, { button: 导出 }]
+                - type: chips
+                  mark: change
+                  pin: 2
+                  items: [全部, 待退款, 退款中, 已退款, { text: 退款失败 (1), on: true }]
+                - type: table
+                  columns: [订单号, 买家, 状态]
+                  rows:
+                    - ["`SO-240611-0827`", 李**, "[[no:退款失败]]"]
+        notes:
+          - { pin: 1, tone: issue, text: "**没有状态筛选。** 24 条订单里只有 1 条退款失败，要逐页找。" }
+          - { pin: 2, tone: change, text: "**退款状态标签。** 标签后的数字是当前日期范围内的订单数，选中后写入 URL，刷新不丢。" }
+        keep: 不变：关键词与日期筛选可与状态筛选叠加；导出按当前筛选结果导出。
+
+  - title: 没有匹配的订单
+    desc: 选了某个状态但当前日期范围内没有这类订单。
+    modules:
+      - type: compare
+        before:
+          label: 相邻入口
+          caption: 关键词搜索无结果时的现有空态
+          modules:
+            - type: page
+              app: 商家后台
+              url: /orders?q=SO-999
+              body:
+                - type: empty
+                  text: 没有找到相关订单
+        after:
+          caption: 沿用同一空态，多一个清除入口
+          modules:
+            - type: page
+              app: 商家后台
+              url: /orders?refund=refunded
+              body:
+                - type: chips
+                  items: [全部, 待退款, 退款中, { text: 已退款 (0), on: true }, 退款失败 (1)]
+                - type: empty
+                  mark: change
+                  pin: 1
+                  text: 没有「已退款」的订单
+                  action: 清除筛选
+        notes:
+          - { pin: 1, tone: change, text: "**清除筛选。** 点击后回到「全部」，恢复 24 条。" }
+
+checklist:
+  - section: s3
+    items:
+      - { id: A1, action: 列表含 1 条退款失败订单，点击「退款失败」, expect: 只显示 SO-240611-0827，标签计数为 1，URL 带 refund=failed, verify: 浏览器 }
+      - { id: A2, action: 筛选后刷新页面, expect: 仍选中「退款失败」，结果不变, verify: 浏览器 }
+      - { id: A3, action: 在筛选结果里点订单行，填回访结果后保存, expect: 抽屉关闭，仍停在退款失败的筛选结果, verify: 浏览器 }
+  - section: s4
+    items:
+      - { id: A4, edge: true, action: 选「已退款」且无匹配订单, expect: 显示空态与「清除筛选」，点击后恢复全部 24 条, verify: 浏览器 }
+  - group: 不变行为
+    items:
+      - { id: A5, action: 选「退款失败」后点击导出, expect: 导出文件只含 1 条订单, verify: 接口 / 数据核对 }

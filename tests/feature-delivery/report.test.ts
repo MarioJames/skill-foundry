@@ -132,15 +132,6 @@ describe('HTML 验收报告渲染', () => {
     }
   });
 
-  test('报告与设计文档模板共用的色板和字体取值一致', () => {
-    const tokens = (css: string) => new Map([...css.matchAll(/(--[a-z0-9-]+):([^;}]+)/g)].map(m => [m[1], m[2].trim()]));
-    const template = tokens(readFileSync(resolve(import.meta.dir, '../../skills/feature-delivery/assets/design-template.html'), 'utf8').match(/:root\{([\s\S]*?)\n\}/)![1]);
-    const report = tokens(run(workspace(), result([check()])).html.match(/:root\{([\s\S]*?)\}/)![1]);
-    const shared = [...report.keys()].filter(k => template.has(k));
-    expect(shared).toEqual(expect.arrayContaining(['--paper', '--ink', '--line', '--card', '--accent', '--issue', '--change', '--mono', '--serif', '--sans']));
-    for (const k of shared) expect([k, report.get(k)]).toEqual([k, template.get(k)]);
-  });
-
   test('检查项缺实际观察或 id 重复时拒绝生成', () => {
     const root = workspace();
     const r = run(root, result([check({ observation: '' }), check()]));
