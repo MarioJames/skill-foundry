@@ -131,19 +131,53 @@ function widgets(xs: unknown, c: Ctx) {
   }).join('');
 }
 
-function shellOf(p: Obj, c: Ctx): Obj | undefined { return obj(p.shell) ? p.shell : text(p.shell) ? c.shells[p.shell] : undefined; }
-function checkShell(s: unknown, at: string, c: Ctx) {
+// 外壳：从左到右的区域（rail 图标栏、side 侧栏），每个区域由部件从上到下拼成；extends 继承另一个外壳，再按区域覆盖。
+// 产品之间的差别靠拼部件表达，同一产品的几种状态靠继承表达，这里不为某个产品加专用字段。
+const SHELL_KEYS = ['extends', 'rail', 'side', 'footer'];
+const SHELL_PARTS: Record<string, string[]> = { rail: ['items', 'gap'], side: ['brand', 'back', 'switch', 'items', 'gap', 'user'] };
+const partKind = (x: Obj, region: string) => SHELL_PARTS[region].find(k => x[k] !== undefined);
+function checkShell(s: unknown, at: string, c: Ctx, raw: Obj) {
   if (!obj(s)) { c.problems.push(`${at} 须为外壳对象`); return; }
-  need(s, at, c, ['brand']);
-  for (const [i, g] of items(s, at, c, 'menu').entries())
-    if (!obj(g) || !Array.isArray(g.items) || !g.items.every(scalar)) c.problems.push(`${at}.menu[${i}] 须有 items 文本数组，分组名写 group`);
+  for (const k of Object.keys(s)) if (!SHELL_KEYS.includes(k)) c.problems.push(`${at}.${k} 不是外壳字段，可用 ${SHELL_KEYS.join('/')}；品牌、菜单、用户写成 side 里的部件`);
+  if (s.extends !== undefined && !(text(s.extends) && obj(raw[s.extends]))) c.problems.push(`${at}.extends 未定义: ${s.extends}`);
+  if (s.footer !== undefined && !scalar(s.footer)) c.problems.push(`${at}.footer 须为文本`);
+  for (const region of Object.keys(SHELL_PARTS)) {
+    if (s[region] === undefined) continue;
+    for (const [i, x] of items(s, at, c, region).entries()) {
+      const pa = `${at}.${region}[${i}]`, kind = obj(x) ? partKind(x, region) : undefined;
+      if (!kind) c.problems.push(`${pa} 须为 ${SHELL_PARTS[region].join('/')} 之一`);
+      else if (kind === 'items') { if (!Array.isArray(x.items) || !x.items.length || !x.items.every(scalar)) c.problems.push(`${pa}.items 须为文本数组，分组名写 group`); }
+      else if (kind !== 'gap' && !scalar(x[kind])) c.problems.push(`${pa}.${kind} 须为文本`);
+    }
+  }
 }
+// 按 extends 链合并：子外壳写了的区域整块替换父外壳的同名区域
+function resolveShell(s: Obj, at: string, c: Ctx, raw: Obj, seen: string[] = []): Obj {
+  const { extends: parent, ...own } = s;
+  if (!text(parent) || !obj(raw[parent])) return own;
+  if (seen.includes(parent)) { c.problems.push(`${at}.extends 循环继承: ${[...seen, parent].join(' → ')}`); return own; }
+  return { ...resolveShell(raw[parent], at, c, raw, [...seen, parent]), ...own };
+}
+function loadShells(v: unknown, c: Ctx) {
+  if (v === undefined) return;
+  if (!obj(v)) { c.problems.push('shells 须为「名称: 外壳」对象，直接声明在方案里，不引用外部文件'); return; }
+  for (const [k, s] of Object.entries(v)) {
+    checkShell(s, `shells.${k}`, c, v);
+    if (!obj(s)) continue;
+    const full = resolveShell(s, `shells.${k}`, c, v, [k]);
+    if (!full.rail && !full.side) c.problems.push(`shells.${k} 至少要有 rail 或 side`);
+    c.shells[k] = full;
+  }
+}
+function shellOf(p: Obj, c: Ctx): Obj | undefined { return obj(p.shell) ? resolveShell(p.shell, 'shell', { ...c, problems: [] }, c.shells) : text(p.shell) ? c.shells[p.shell] : undefined; }
+const shellItems = (shell: Obj) => Object.keys(SHELL_PARTS).flatMap(r => list(shell[r])).flatMap(x => list(x?.items).map(String));
+const actives = (p: Obj) => (Array.isArray(p.active) ? p.active : scalar(p.active) ? [p.active] : []).map(String);
 function checkPage(p: unknown, at: string, c: Ctx) {
   if (!obj(p)) { c.problems.push(`${at} 须为页面对象`); return; }
   if (text(p.shell) && !c.shells[p.shell]) c.problems.push(`${at}.shell 未定义: ${p.shell}，在顶层 shells 里声明`);
-  else if (obj(p.shell)) checkShell(p.shell, `${at}.shell`, c);
+  else if (obj(p.shell)) checkShell(p.shell, `${at}.shell`, c, c.shells);
   const shell = shellOf(p, c);
-  if (shell && text(p.active) && !list(shell.menu).some(g => list(g?.items).includes(p.active))) c.problems.push(`${at}.active 不在外壳菜单里: ${p.active}`);
+  if (shell) for (const a of actives(p)) if (!shellItems(shell).includes(a)) c.problems.push(`${at}.active 不在外壳的 items 里: ${a}`);
   if (p.actions !== undefined) checkParts(list(p.actions), `${at}.actions`, c);
   if (p.tabs !== undefined) checkParts(list(p.tabs), `${at}.tabs`, c);
   if (p.body !== undefined || p.overlay === undefined) checkWidgets(p.body, `${at}.body`, c);
@@ -157,8 +191,18 @@ function checkPage(p: unknown, at: string, c: Ctx) {
 function page(p: Obj, c: Ctx) {
   const bar = `<div class="frame-bar">${scalar(p.app) ? `<span class="app">${inline(p.app)}</span>` : ''}<span class="url">${inline(p.url ?? '')}</span></div>`;
   const shell = shellOf(p, c);
-  const side = !shell ? "" : `<aside class="shell-side"><div class="shell-brand">${inline(shell.brand)}${scalar(shell.sub) ? ` <small>${inline(shell.sub)}</small>` : ''}</div>${list(shell.menu).map(g =>
-    (scalar(g.group) ? `<div class="shell-group">${inline(g.group)}</div>` : '') + list(g.items).map(x => `<div${cls('shell-item', x === p.active && 'on')}>${inline(x)}</div>`).join('')).join('')}${scalar(shell.user) ? `<div class="shell-foot">${inline(shell.user)}</div>` : ''}</aside>`;
+  const on = new Set(actives(p)), sub = (x: Obj) => scalar(x.sub) ? `<small>${inline(x.sub)}</small>` : '';
+  const rail = !shell?.rail ? '' : `<aside class="shell-rail">${list(shell.rail).map(x => x.gap !== undefined ? '<span class="gap"></span>' : list(x.items).map(i => `<span${cls('ri', on.has(String(i)) && 'on')}><i></i>${inline(i)}</span>`).join('')).join('')}</aside>`;
+  const side = !shell?.side ? '' : `<aside class="shell-side">${list(shell.side).map(x => {
+    switch (partKind(x, 'side')) {
+      case 'brand': return `<div class="shell-brand">${inline(x.brand)}${scalar(x.sub) ? ` ${sub(x)}` : ''}</div>`;
+      case 'back': return `<div class="shell-back">← ${inline(x.back)}</div>`;
+      case 'switch': return `<div class="shell-switch"><span>${inline(x.switch)}</span>${sub(x)}</div>`;
+      case 'items': return (scalar(x.group) ? `<div class="shell-group">${inline(x.group)}</div>` : '') + list(x.items).map(i => `<div${cls('shell-item', x.plain && 'plain', on.has(String(i)) && 'on')}>${inline(i)}</div>`).join('');
+      case 'gap': return '<div class="shell-gap"></div>';
+      default: return `<div class="shell-foot">${inline(x.user)}</div>`;
+    }
+  }).join('')}</aside>`;
   const head = scalar(p.title) ? `<div class="shell-head"><div class="title"><h4>${inline(p.title)}</h4>${scalar(p.desc) ? `<p>${inline(p.desc)}</p>` : ''}</div>${list(p.actions).map(button).join('')}</div>` : '';
   const tabs = list(p.tabs).length ? `<div class="shell-tabs">${list(p.tabs).map(part).map(tab).join('')}</div>` : '';
   const top = `${scalar(p.crumb) ? `<div class="shell-top">${inline(p.crumb)}</div>` : ''}${head}${tabs}`;
@@ -167,7 +211,7 @@ function page(p: Obj, c: Ctx) {
   // 不带外壳：只画一块区域，弹层画成区域里的一个面板
   if (!shell) return `<div class="frame">${bar}${top}<div class="frame-body">${widgets(p.body, c)}${o ? `<div class="pane-box ${o.kind}">${pane}</div>` : ''}</div></div>`;
   const overlay = !o ? '' : `<div class="shell-mask"></div><div class="shell-${o.kind}">${pane}</div>`;
-  return `<div class="frame">${bar}<div class="shell"${typeof p.height === 'number' ? ` style="min-height:${p.height}px"` : ''}>${side}<div class="shell-main">${top}<div class="shell-body">${widgets(p.body, c)}</div></div>${overlay}</div></div>`;
+  return `<div class="frame">${bar}<div class="shell"${typeof p.height === 'number' ? ` style="min-height:${p.height}px"` : ''}>${rail}${side}<div class="shell-main">${top}<div class="shell-body">${widgets(p.body, c)}</div>${scalar(shell.footer) ? `<div class="shell-power">${inline(shell.footer)}</div>` : ''}</div>${overlay}</div></div>`;
 }
 
 // —— 模块 ——
@@ -375,9 +419,7 @@ export function validate(data: any, outDir: string): { problems: string[]; ctx: 
   if (!obj(data)) { c.problems.push('输入不是对象'); return { problems: c.problems, ctx: c }; }
   need(data, '顶层', c, ['title', 'summary']);
   // 外壳只在方案里声明，不引用外部文件：一份输入就能完整渲染，菜单跟着这份方案一起改
-  if (data.shells !== undefined && !obj(data.shells)) c.problems.push('shells 须为「名称: 外壳」对象，直接声明在方案里，不引用外部文件');
-  else c.shells = data.shells ?? {};
-  for (const [k, s] of Object.entries(c.shells)) checkShell(s, `shells.${k}`, c);
+  loadShells(data.shells, c);
   if (data.brief !== undefined && (!obj(data.brief) || !Object.keys(data.brief).length || Object.keys(data.brief).length > 3)) c.problems.push('brief 须为最多三项的「标签: 文本」对象');
   else for (const [k, v] of Object.entries(data.brief ?? {})) {
     if (obj(v)) { need(v, `brief.${k}`, c, ['text']); tone(v, `brief.${k}`, c, 'brief'); }
@@ -798,11 +840,24 @@ table.wf tr:last-child td{border-bottom:0}
 .shell{position:relative;display:flex;min-height:320px;background:#fff;font-size:12.5px}
 .shell>aside{flex:none}
 .shell-side{width:196px;border-right:1px solid var(--line2);background:#f7f9fc;padding:12px 10px;display:flex;flex-direction:column;gap:1px}
+.shell-rail{width:54px;border-right:1px solid var(--line2);background:#eef2f7;padding:12px 0;display:flex;flex-direction:column;align-items:center;gap:12px}
+.shell-rail .ri{display:flex;flex-direction:column;align-items:center;gap:4px;font-size:10px;line-height:1;color:var(--ink3)}
+.shell-rail .ri i{display:block;width:22px;height:22px;border:1px solid var(--line);border-radius:6px;background:#fff}
+.shell-rail .ri.on{color:var(--ink);font-weight:600}
+.shell-rail .ri.on i{background:var(--ink);border-color:var(--ink)}
+.shell-rail .gap{flex:1;min-height:6px}
 .shell-brand{display:flex;align-items:center;gap:6px;font:700 13.5px/1.2 var(--serif);padding:2px 6px 12px}
+.shell-back{padding:0 8px 8px;color:var(--ink2)}
+.shell-switch{position:relative;display:flex;flex-direction:column;gap:2px;margin:0 2px 6px;padding:7px 26px 7px 9px;border:1px solid var(--line);border-radius:6px;background:#fff;font-weight:600}
+.shell-switch small{font:400 11px var(--mono);color:var(--ink3)}
+.shell-switch::after{content:"⇅";position:absolute;right:9px;top:7px;color:var(--ink3);font-weight:400}
+.shell-gap{flex:1;min-height:18px}
+.shell-power{padding:10px 18px 14px;font-size:11.5px;color:var(--ink3)}
 .shell-brand small{font:400 11.5px var(--sans);color:var(--ink3)}
 .shell-group{font-size:11.5px;line-height:1;color:var(--ink3);padding:12px 8px 5px}
 .shell-item{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:6px;color:var(--ink2);white-space:nowrap}
 .shell-item::before{content:"";flex:none;width:12px;height:12px;border:1px solid var(--line);border-radius:3px}
+.shell-item.plain::before{display:none}
 .shell-item.on{background:#e7ecf3;color:var(--ink);font-weight:600}
 .shell-item.on::before{background:var(--ink);border-color:var(--ink)}
 .shell-foot{margin-top:auto;display:flex;align-items:center;gap:8px;padding:12px 6px 2px;border-top:1px solid var(--line2);color:var(--ink2)}

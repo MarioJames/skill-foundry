@@ -26,7 +26,7 @@ function run(root: string, data: unknown, name = 'plan.json') {
 const problems = (r: { err: string }): string[] => JSON.parse(r.err).problems;
 const item = (over = {}) => ({ id: 'A1', action: '点击筛选', expect: '只显示 1 条', verify: '浏览器', ...over });
 const plan = (modules: unknown[], over = {}) => ({ title: '方案', summary: '一句话方案', sections: [{ title: '第一节', modules }], checklist: [{ group: '01 · 主路径', items: [item()] }], ...over });
-const shell = { brand: '示例商城', menu: [{ group: '交易', items: ['订单管理'] }] };
+const shell = { side: [{ brand: '示例商城' }, { group: '交易', items: ['订单管理'] }] };
 
 describe('方案与设计文档的声明式渲染', () => {
   test('两份示例都能渲染，并且覆盖全部模块和页面部件', () => {
@@ -166,6 +166,38 @@ describe('方案与设计文档的声明式渲染', () => {
     const ok = run(workspace(), plan([{ type: 'graph', nodes, edges: [{ from: 'a', to: 'b', label: '直接硬删', tone: 'gone' }] }]));
     expect(ok.code).toBe(0); expect(ok.html).toContain('&quot;tone&quot;:&quot;gone&quot;'); expect(ok.html).toContain('data-node="b" data-col="2"');
     expect(problems(run(workspace(), plan([{ type: 'graph', nodes, edges: [{ from: 'a', to: 'b', label: '满 30 天后由定时任务清除' }] }]))).some(p => p.includes('最多 8 个汉字宽'))).toBe(true);
+  });
+
+  test('外壳按区域拼部件：图标栏、侧栏、切换器和页脚；extends 继承后按区域覆盖，当前项可以有多个', () => {
+    const shells = {
+      app: { rail: [{ items: ['首页', '资源'] }, { gap: true }, { items: ['我'] }], side: [{ brand: '示例产品', sub: '控制台' }, { items: ['新对话'] }], footer: 'Powered by 示例' },
+      agent: { extends: 'app', side: [{ back: '全部助理' }, { switch: '示例助理', sub: 'agt_1' }, { group: '今天', plain: true, items: ['示例话题'] }, { user: '小周' }] },
+    };
+    const r = run(workspace(), plan([{ type: 'page', shell: 'agent', active: ['首页', '示例话题'], body: [{ type: 'ghost', text: '内容区' }] }], { shells }));
+    expect([r.code, r.err]).toEqual([0, '']);
+    expect(r.html).toContain('<aside class="shell-rail"><span class="ri on"><i></i>首页</span><span class="ri"><i></i>资源</span><span class="gap"></span><span class="ri"><i></i>我</span></aside>');
+    expect(r.html).toContain('<aside class="shell-side"><div class="shell-back">← 全部助理</div><div class="shell-switch"><span>示例助理</span><small>agt_1</small></div><div class="shell-group">今天</div><div class="shell-item plain on">示例话题</div><div class="shell-foot">小周</div></aside>');
+    expect(r.html).not.toContain('新对话');
+    expect(r.html).toContain('<div class="shell-power">Powered by 示例</div>');
+  });
+
+  test('外壳写错时逐条指出：旧字段、未知部件、继承不存在或成环、当前项不在条目里', () => {
+    const bad = {
+      old: { brand: '示例商城', menu: [{ items: ['订单管理'] }] },
+      part: { side: [{ logo: 'x' }], rail: [{ brand: 'x' }] },
+      orphan: { extends: 'none', side: [{ items: ['a'] }] },
+      a: { extends: 'b' }, b: { extends: 'a' },
+      ok: { side: [{ items: ['订单管理'] }] },
+    };
+    const ps = problems(run(workspace(), plan([{ type: 'page', shell: 'ok', active: '库存', body: [{ type: 'ghost', text: 'x' }] }], { shells: bad })));
+    const has = (...xs: string[]) => ps.some(p => xs.every(x => p.includes(x)));
+    expect(has('shells.old.brand 不是外壳字段', 'extends/rail/side/footer')).toBe(true);
+    expect(has('shells.old 至少要有 rail 或 side')).toBe(true);
+    expect(has('shells.part.side[0] 须为 brand/back/switch/items/gap/user 之一')).toBe(true);
+    expect(has('shells.part.rail[0] 须为 items/gap 之一')).toBe(true);
+    expect(has('shells.orphan.extends 未定义: none')).toBe(true);
+    expect(has('shells.a.extends 循环继承')).toBe(true);
+    expect(has('active 不在外壳的 items 里: 库存')).toBe(true);
   });
 
   test('外壳只能在方案里声明，写成文件路径时报错', () => {
