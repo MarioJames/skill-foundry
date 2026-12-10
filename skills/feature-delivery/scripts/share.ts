@@ -11,7 +11,7 @@ const LEDGER = join(env.XDG_STATE_HOME || join(homedir(), '.local/state'), 'r2-s
 const CONFIG_FILE = env.R2_SHARE_CONFIG || join(env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'r2-share/config.json');
 const CONFIG_FORMAT = '{"account": "<Cloudflare 账户 ID>", "bucket": "<桶名>", "domain": "<桶已启用的自定义域名>", "profile": "<cf 登录 profile，可省略，默认 default>", "accessToken": "<jn:// 引用，可省略>"}';
 export type Config = { profile: string; account: string; bucket: string; domain: string; ledger: string; accessToken?: string };
-export type Exec = (cmd: string[]) => { code: number; out: string; err: string };
+export type Exec = (cmd: string[], env?: Record<string, string>) => { code: number; out: string; err: string };
 export type Deps = { config: Config; exec: Exec; fetch: (url: string, init?: RequestInit) => Promise<Response>; now: () => Date };
 export type UploadRecord = {
   op: 'upload'; at: string; task: string; mission?: string | null; public?: boolean; releaseWhen: string; account: string; bucket: string;
@@ -31,7 +31,7 @@ const DEFAULT_RELEASE = '永久保留';
 const SELF = fileURLToPath(import.meta.url);
 // Access 服务令牌的字段名；值由 jinnang 注入子进程环境，不出现在参数、输出和日志里
 const ACCESS_ENV = ['--env', 'CF_ACCESS_CLIENT_ID=client_id', '--env', 'CF_ACCESS_CLIENT_SECRET=client_secret'];
-const MAX_SIZE = 300 * 1024 * 1024; // cf upload 端点上限
+const MAX_SIZE = 300 * 1024 * 1024; // cf r2 objects put 端点上限
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8', '.har': 'application/json; charset=utf-8',
@@ -128,11 +128,13 @@ export function active(ledger: string): UploadRecord[] {
   return [...live.values()];
 }
 
-const cfArgs = (c: Config, op: string, key: string | undefined, extra: string[]) =>
-  ['cf', 'r2', 'buckets', 'objects', op, ...(key === undefined ? [] : [key]), '--bucket-name', c.bucket, '--profile', c.profile, ...extra];
+const cfArgs = (c: Config, op: 'list' | 'put' | 'delete', key: string | undefined, extra: string[]) =>
+  ['cf', 'r2', 'objects', op, ...(key === undefined ? [] : [key]), '--bucket-name', c.bucket, '--profile', c.profile, ...extra];
+// 账户显式交给 cf：操作落在配置的账户上，--dry-run 输出的 URL 也才带真实账户 ID（不设时 cf 只写占位符）
+const cfEnv = (c: Config) => ({ CLOUDFLARE_ACCOUNT_ID: c.account });
 
 function remote(d: Deps, key: string): { etag: string; size: number } | null {
-  const r = d.exec(cfArgs(d.config, 'list', undefined, ['--prefix', key]));
+  const r = d.exec(cfArgs(d.config, 'list', undefined, ['--prefix', key]), cfEnv(d.config));
   if (r.code !== 0) throw new OpError(`cf 列出对象失败: ${r.err.trim() || r.out.trim()}`);
   let items: any;
   try { items = JSON.parse(r.out); } catch { throw new OpError(`cf 列出对象的输出无法解析: ${r.out.slice(0, 200)}`); }
@@ -142,9 +144,9 @@ function remote(d: Deps, key: string): { etag: string; size: number } | null {
 
 // 写操作：完整参数 --dry-run 核对账户、桶和 key，原样去掉 --dry-run 执行一次；失败不重试。
 // cf 退出码 0 不代表已生效（如删除缺 --force 时打印 Aborted 仍返回 0），结果由调用方重新列出对象确认
-function write(d: Deps, op: 'upload' | 'delete', key: string, extra: string[]) {
+function write(d: Deps, op: 'put' | 'delete', key: string, extra: string[]) {
   const c = d.config, args = cfArgs(c, op, key, extra);
-  const dry = d.exec([...args, '--dry-run']);
+  const dry = d.exec([...args, '--dry-run'], cfEnv(c));
   if (dry.code !== 0) throw new OpError(`cf ${op} 预演失败: ${dry.err.trim() || dry.out.trim()}`);
   let plan: any;
   try { plan = JSON.parse(dry.out); } catch { throw new OpError(`cf ${op} 预演输出无法解析: ${dry.out.slice(0, 200)}`); }
@@ -154,7 +156,7 @@ function write(d: Deps, op: 'upload' | 'delete', key: string, extra: string[]) {
   try { target = url.startsWith(base) ? decodeURIComponent(url.slice(base.length)) : ''; } catch {}
   if (target !== key || plan?.pathParams?.['bucket-name'] !== c.bucket || plan?.pathParams?.['object-key'] !== key)
     throw new OpError(`cf ${op} 预演目标与预期不符，未执行。预期账户 ${c.account}、桶 ${c.bucket}、key ${key}，实际 ${url}`);
-  const real = d.exec(args);
+  const real = d.exec(args, cfEnv(c));
   if (real.code !== 0) throw new OpError(`cf ${op} 执行失败（未重试）: ${key}: ${real.err.trim() || real.out.trim()}`);
 }
 
@@ -210,12 +212,12 @@ export async function upload(d: Deps, o: { file: string; task: string; name?: st
   for (const it of [...items.slice(1), items[0]]) {
     const url = publicUrl(c, it.key), sum = md5(readFileSync(it.file));
     try {
-      write(d, 'upload', it.key, ['--file', it.file, '--content-type', it.type]);
+      write(d, 'put', it.key, ['--file', it.file, '--content-type', it.type]);
     } catch (e) {
       throw new OpError(`${(e as Error).message}${uploaded.length ? `\n已上传并登记 ${uploaded.length} 个对象，用 remove --task ${o.task} 回收` : ''}`);
     }
     const stored = remote(d, it.key);
-    if (!stored) throw new OpError(`cf upload 返回成功，但桶内没有该对象，未登记: ${it.key}`);
+    if (!stored) throw new OpError(`cf put 返回成功，但桶内没有该对象，未登记: ${it.key}`);
     // 登记桶内实际 etag，回收时按它确认对象仍是本次上传的
     appendLedger(c, { op: 'upload', at: d.now().toISOString(), task: o.task, mission: text(o.mission) ? o.mission : null,
       public: Boolean(o.public), releaseWhen: text(o.releaseWhen) ? o.releaseWhen : DEFAULT_RELEASE,
@@ -272,10 +274,10 @@ function args(argv: string[]) {
 }
 
 // cf 会在工作目录写 .cloudflare/ 缓存并读取项目配置，固定在登记目录下运行，不落进仓库或受项目配置影响
-const defaultExec: Exec = cmd => {
+const defaultExec: Exec = (cmd, extraEnv) => {
   try {
     mkdirSync(dirname(LEDGER), { recursive: true });
-    const r = Bun.spawnSync({ cmd, cwd: dirname(LEDGER), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+    const r = Bun.spawnSync({ cmd, cwd: dirname(LEDGER), env: { ...env, ...extraEnv }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
     return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
   } catch (e) { return { code: 127, out: '', err: (e as Error).message }; }
 };

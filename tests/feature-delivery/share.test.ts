@@ -25,19 +25,20 @@ function fakeCloud(config: Config, opts: { planAccount?: string; failUpload?: bo
   const bucket = new Map<string, { body: Uint8Array; type: string }>();
   const calls: string[][] = [];
   const flag = (cmd: string[], name: string) => cmd[cmd.indexOf(name) + 1];
-  const exec = (cmd: string[]) => {
+  const exec = (cmd: string[], env?: Record<string, string>) => {
     calls.push(cmd);
-    const [, , , , op, key] = cmd, dry = cmd.includes('--dry-run');
+    const [, , , op, key] = cmd, dry = cmd.includes('--dry-run');
     if (op === 'list') {
       const prefix = flag(cmd, '--prefix');
       const items = [...bucket].filter(([k]) => k.startsWith(prefix)).map(([k, v]) => ({ key: k, etag: new Bun.CryptoHasher('md5').update(v.body).digest('hex'), size: v.body.length }));
       return { code: 0, out: JSON.stringify(items), err: '' };
     }
     if (dry) {
-      const url = `https://api.cloudflare.com/client/v4/accounts/${opts.planAccount ?? ACCOUNT}/r2/buckets/${flag(cmd, '--bucket-name')}/objects/${encodeURIComponent(key)}`;
+      // 与 cf 1.0 一致：没有显式账户时 URL 里只有占位符
+      const url = `https://api.cloudflare.com/client/v4/accounts/${opts.planAccount ?? env?.CLOUDFLARE_ACCOUNT_ID ?? '<account-id>'}/r2/buckets/${flag(cmd, '--bucket-name')}/objects/${encodeURIComponent(key)}`;
       return { code: 0, out: JSON.stringify({ url, pathParams: { 'bucket-name': flag(cmd, '--bucket-name'), 'object-key': key } }), err: '' };
     }
-    if (op === 'upload') {
+    if (op === 'put') {
       if (opts.failUpload) return { code: 1, out: '', err: 'HTTP 500' };
       if (opts.dropUpload) return { code: 0, out: '{}', err: '' };
       bucket.set(key, { body: readFileSync(flag(cmd, '--file')), type: flag(cmd, '--content-type') });
@@ -54,7 +55,7 @@ function fakeCloud(config: Config, opts: { planAccount?: string; failUpload?: bo
     return hit ? new Response(hit.body, { status: 200, headers: { 'content-type': hit.type } }) : new Response('not found', { status: 404 });
   };
   const deps: Deps = { config, exec, fetch, now: () => NOW };
-  const writes = () => calls.filter(c => (c[4] === 'upload' || c[4] === 'delete') && !c.includes('--dry-run'));
+  const writes = () => calls.filter(c => (c[3] === 'put' || c[3] === 'delete') && !c.includes('--dry-run'));
   return { bucket, calls, deps, writes };
 }
 
@@ -164,7 +165,7 @@ describe('R2 分享上传与回收', () => {
     const r = await remove(cloud.deps, { task: 'mine', keys: [] });
     expect(r.removed).toEqual(['2026-11-08/a.html']);
     expect(r.refused.map(x => x.key)).toEqual(['2026-11-08/c.html']);
-    expect(cloud.writes().filter(c => c[4] === 'delete').map(c => c[5])).toEqual(['2026-11-08/a.html']);
+    expect(cloud.writes().filter(c => c[3] === 'delete').map(c => c[4])).toEqual(['2026-11-08/a.html']);
     expect([...cloud.bucket.keys()].sort()).toEqual(['2026-11-08/b.html', '2026-11-08/c.html', '2026-11-08/unregistered.html']);
     expect(active(config.ledger).map(x => x.key).sort()).toEqual(['2026-11-08/b.html', '2026-11-08/c.html']);
   });
@@ -177,7 +178,7 @@ describe('R2 分享上传与回收', () => {
     cloud.bucket.clear();
     const r = await remove(cloud.deps, { task: 'mine', keys: [] });
     expect(r.absent).toEqual(['2026-11-08/a.html']);
-    expect(cloud.writes().filter(c => c[4] === 'delete')).toEqual([]);
+    expect(cloud.writes().filter(c => c[3] === 'delete')).toEqual([]);
     expect(active(config.ledger)).toEqual([]);
   });
 });
@@ -201,7 +202,6 @@ function cliEnv(root: string, t: ReturnType<typeof fakeTools>, extra: Record<str
     R2_SHARE_CONFIG: join(root, 'config.json'),
     XDG_STATE_HOME: join(root, 'state'),
     FAKE_BUCKET: t.bucket,
-    FAKE_ACCOUNT: ACCOUNT,
     FAKE_JINNANG_LOG: t.jinnangLog,
     FAKE_WEAVER_LOG: t.weaverLog,
     ...extra,
