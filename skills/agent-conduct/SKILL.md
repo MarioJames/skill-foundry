@@ -73,11 +73,6 @@ bun <skill-dir>/scripts/name-session.ts --type <FEA|DES|FIX|OPT|REL|EXP|DOC|RES>
 | 升级了依赖或 SDK | 相关服务一起启动后的全流程回归结果 |
 | 开了 PR | CI 和评审状态，离合并还差什么 |
 
-### 产品验收
-
-- **按交付对象选报告。** LobeHub Acceptance 仅用于 `lobehub/lobehub` 社区 PR。其他任务需要验收报告时，一律用 feature-delivery 的 `report.ts` 生成自有 HTML 验收报告，附上真实验证证据和分享链接。见 [HTML 验收报告规范](../feature-delivery/references/html-report.md)。
-- **走真实端到端链路。** 在授权环境运行实际产品，从正式入口完成受影响的流程，核对实际服务响应及相关的数据读写结果。前端在真实浏览器访问应用路由，需要登录的场景走实际鉴权。可以使用通过实际服务读写的测试数据。禁止用空白页拼装的组件、模拟接口或注入的假数据代替端到端验收。真实链路走不通时，记录阻塞点和已取得的证据，结论标为阻塞。见 [真实浏览器验收](../browser-harness/SKILL.md)。
-
 ### 基线反例
 
 - SDK 升级只跑了局部集成和单测就说完成，用户追问才补全流程回归。
