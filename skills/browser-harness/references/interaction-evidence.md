@@ -50,7 +50,7 @@ agent-browser close  # 保留 profile；下面重新打开即恢复无头模式
 # agent 直接驱动 agent-browser；用 profile-dir 复用 bh 持久化的登录态
 PROFILE_DIR="$(bun "$BH_DIR/bh.ts" profile-dir)"
 agent-browser open "$APP_URL/some/path" --profile "$PROFILE_DIR"
-agent-browser snapshot --json
+agent-browser snapshot -i
 agent-browser click "@e3"
 agent-browser fill "@e7" "hello"
 agent-browser wait --text "已保存"
@@ -66,15 +66,23 @@ agent-browser close
 
 ## 元素与请求定位
 
-`agent-browser snapshot --json` 返回页面无障碍树，每个可交互元素带 `@e1`/`@e2`/... ref。所有 `click` / `fill` / `hover` / `drag` 都用这个 ref 定位，比 CSS selector 稳定得多。
+`agent-browser snapshot -i` 返回页面无障碍树中的可交互元素，每个带 `@e1`/`@e2`/... ref。所有 `click` / `fill` / `hover` / `drag` 都用这个 ref 定位，比 CSS selector 稳定得多。
+
+读页面结构用文本快照，不用 `--json`：同一页面上 `snapshot --json` 的 token 约为 `snapshot -i` 的 2.3 倍，ref 并不更多。
+
+- **找 ref**：`snapshot -i`。同一页面上交互后再看变化用 `snapshot -i --delta`，只返回变化的行；导航后它自动返回完整快照，基线不对时加 `--full`；`--delta` 需 agent-browser ≥ 0.38，更旧的版本只用 `snapshot -i`。
+- **核对文字**：`-i` 不含纯文本，状态提示、标签文字、报错文案都不在里面，不能据此判断文案缺失。等待用 `wait --text`，读取用 `get text <selector|@ref>`，要看局部完整结构用 `snapshot -s <selector>`；只有确需整页文本结构时才用不带 `-i` 的 `snapshot`。
+- **正式证据**：`collect-evidence` 仍写 JSON 格式的 `dom.json`，契约不变；交互过程中不用读它来找 ref。
 
 典型循环：
 
 ```bash
 agent-browser open "$APP_URL/path" --profile "$(bun "$BH_DIR/bh.ts" profile-dir)"
-agent-browser snapshot --json                       # 读取 ref
+agent-browser snapshot -i                            # 读取 ref
 agent-browser click "@e3"                            # 触发跳转
 agent-browser wait --text "目标文案"                 # 等页面稳定
+agent-browser snapshot -i --delta                    # 只看变化
+agent-browser get text "#status"                     # 核对非交互文字
 agent-browser screenshot --annotate step.png
 ```
 
