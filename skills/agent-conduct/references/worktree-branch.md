@@ -16,7 +16,7 @@ bun <skill-dir>/scripts/wt.ts gc --workspace <工作区根>... [--apply]
 - **不直接 `git worktree add`。** 运行环境自建的 worktree（如 Claude Code 的 `isolation: worktree`）收尾时同样用 `remove` 回收。
 - **`remove`** 核对无未提交改动、无未合入提交、无进程占用后才删除，已合入的本地分支一并删除。输出的 `remoteBranch` 不为空时按「分支」清理远端。成果确认可以丢弃才加 `--force`。
 - **`gc`** 兜底盘点工作区内所有 worktree，整机盘点的 `scan.ts --clean` 会调用它；任务收尾只回收带任务名的。不用 `git worktree prune`，它会清掉别人的记录。
-- **端口和数据不随 worktree 隔离。** 并行服务各用各的端口；数据库文件、bind mount 和私有配置不放进 worktree，删除时被忽略的文件会一起删掉。
+- **端口和数据不随 worktree 隔离。** 并行服务各用各的端口，数据库按[数据复用规则](resources.md#开发和验收先复用数据)先查现有记录，写入冲突时从持久库复制。数据库文件、bind mount 和私有配置不放进 worktree，删除时被忽略的文件会一起删掉。
 
 ## 分支
 

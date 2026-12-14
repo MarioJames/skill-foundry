@@ -12,7 +12,7 @@ description: Agent 守则，无需用户点名。会话开始或主任务切换�
 | 要做的事 | 读 |
 | --- | --- |
 | 给复杂或重大变更的需求出方案 | feature-delivery 的 [方案文档](../feature-delivery/references/plan.md) |
-| 放报告和证据、起容器或长驻进程 | [资源落点与创建](references/resources.md) |
+| 开发和验收前复用已有数据库与业务数据、按需隔离副本，放报告和证据、起容器或长驻进程 | [资源落点与创建](references/resources.md) |
 | 建隔离工作树、清理合入后的分支 | [Worktree 与分支](references/worktree-branch.md) |
 | 收尾回收、保留资源、删 R2 分享对象 | [收尾](references/cleanup.md) |
 | 向 `lobehub/lobehub` 提交、跟进或合并 PR | [社区 PR](references/community-pr.md) |
