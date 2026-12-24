@@ -28,7 +28,7 @@ export function sessionLabel(createdAtMs: number, type: string, topic: string): 
 }
 
 export interface TargetResult {
-  target: "lobehub-topic" | "codex-thread" | "claude-code" | "herdr-tab";
+  target: "lobehub-topic" | "nuevos-conversation" | "codex-thread" | "claude-code" | "herdr-tab";
   status: "named" | "unchanged" | "dry-run" | "skipped" | "failed";
   [key: string]: unknown;
 }
@@ -110,6 +110,61 @@ export function inheritedRunIdentity(
   if (operation === null || operation < 0) return "operation_unverified";
   if (innermost && operation > innermost.depth! + 2) return "inherited_operation";
   return null;
+}
+
+/**
+ * Nuevos host adapter. Use public runtime identifiers to locate the active
+ * conversation; NV manages its own authentication and transport. Do not
+ * inspect or depend on implementation-specific credential variables/files.
+ */
+export async function nameNuevosConversation(
+  nv: Lh,
+  env: Record<string, string | undefined>,
+  type: string,
+  topic: string,
+  dryRun: boolean,
+): Promise<TargetResult | null> {
+  const conversationId = env.NV_CONVERSATION?.trim();
+  const runId = env.NV_RUN?.trim();
+  if (!conversationId && !runId) return null;
+  const base = { target: "nuevos-conversation" as const, conversationId };
+  if (!conversationId || !runId) {
+    return { ...base, status: "skipped", reason: "nuevos_context_incomplete" };
+  }
+  const read = async () => JSON.parse(await nv("conversations", "show", conversationId, "--json"));
+  let current: any;
+  try {
+    current = await read();
+  } catch (error) {
+    return { ...base, status: "skipped", reason: "nuevos_read_failed", message: error instanceof Error ? error.message : String(error) };
+  }
+  if (current?.id !== conversationId || current.run_id !== runId) {
+    return { ...base, status: "skipped", reason: "nuevos_run_mismatch" };
+  }
+  if (current.status !== "running" && current.status !== "waiting") {
+    return { ...base, status: "skipped", reason: "nuevos_run_not_active" };
+  }
+  const label = sessionLabel(Date.parse(current.created_at), type, topic);
+  if (current.title === label) return { ...base, status: "unchanged", label };
+  if (dryRun) return { ...base, status: "dry-run", label, currentTitle: current.title };
+  // A lost response may follow a committed rename. Never replay an uncertain
+  // write; read once and report whether the desired title was actually set.
+  let writeError: unknown;
+  try {
+    await nv("conversations", "rename", conversationId, "--title", label, "--json");
+  } catch (error) {
+    writeError = error;
+  }
+  let after: any;
+  try {
+    after = await read();
+  } catch (error) {
+    return { ...base, status: "failed", reason: "nuevos_readback_failed", message: error instanceof Error ? error.message : String(error), label };
+  }
+  if (after?.id !== conversationId || after.run_id !== runId || after.title !== label) {
+    return { ...base, status: "failed", reason: writeError ? "nuevos_rename_failed" : "nuevos_readback_mismatch", message: writeError instanceof Error ? writeError.message : "The renamed conversation could not be verified", label, currentTitle: after?.title };
+  }
+  return { ...base, status: "named", label, previousTitle: current.title };
 }
 
 /**

@@ -11,6 +11,7 @@ import {
   NamingError,
   nameCodexThread,
   nameLobehubTopic,
+  nameNuevosConversation,
   sessionLabel,
   SESSION_TYPES,
   withCodexDaemon,
@@ -24,6 +25,7 @@ const HELP = `用法: bun name-session.ts --type <${SESSION_TYPES.join("|")}> --
 目标按宿主选择，stdout 输出 JSON（label、targets）：
   LobeHub   有 LOBEHUB_TOPIC_ID 与 LOBEHUB_OPERATION_ID，且话题的 runningOperation 是本次运行时改话题标题；
             否则记为 skipped（继承的环境、群组成员、已结束的运行），继续判断下面的宿主
+  Nuevos    有 NV_RUN、NV_CONVERSATION 时，通过宿主 CLI 读回核对活动对话与运行后命名
   Codex     有 CODEX_THREAD_ID 且本机 Codex daemon 在运行时改原生线程标题；不启动 daemon
   Claude    有 CLAUDE_CODE_SESSION_ID 时只从会话记录取 createdAt，Claude Code 没有可写的标题接口
 不在自己的 LobeHub 话题里、且有 HERDR_PANE_ID 时，再调用同级 herdr 的 name-tab.ts 命名可证明归属的标签页。
@@ -64,6 +66,12 @@ const lh: Lh = async (...args) => {
   return result.stdout;
 };
 
+const nv: Lh = async (...args) => {
+  const result = await capture([process.env.NV_BIN || "nv", ...args]);
+  if (result.status !== 0) throw new Error(result.stderr || result.stdout || `nv exited ${result.status}`);
+  return result.stdout;
+};
+
 async function nameHerdrTab(label: string): Promise<TargetResult> {
   const result = await capture(["bun", HERDR_TAB_SCRIPT, "--label", label]);
   try {
@@ -88,8 +96,13 @@ async function main(): Promise<void> {
   const topic = await nameLobehubTopic(lh, env, options.type, options.topic, options.dryRun);
   if (topic) targets.push(topic);
   const ownsTopic = topic !== null && topic.status !== "skipped";
+  const conversation = ownsTopic ? null : await nameNuevosConversation(nv, env, options.type, options.topic, options.dryRun);
+  if (conversation) targets.push(conversation);
 
-  if (ownsTopic) {
+  if (conversation) {
+    // A reported Nuevos context must not fall through to an inherited host.
+    label = (conversation.label as string | undefined) ?? null;
+  } else if (ownsTopic) {
     // A LobeHub run's conversation is its topic. The terminal hosting the LobeHub daemon is not this conversation.
     label = topic.label as string;
   } else {
@@ -117,13 +130,15 @@ async function main(): Promise<void> {
   }
 
   const named = targets.some((item) => item.status === "named" || item.status === "unchanged");
+  const failed = conversation?.status === "failed";
   console.log(JSON.stringify({
-    ok: true,
+    ok: !failed,
     label,
     named,
     targets,
-    ...(named || options.dryRun ? {} : { note: "没有可写且归属本次运行的会话标题；保留原标题并在回复里说明" }),
+    ...(failed ? { note: "会话标题写入未获确认；不要重试，按读回现状报告" } : named || options.dryRun ? {} : { note: "没有可写且归属本次运行的会话标题；保留原标题并在回复里说明" }),
   }));
+  if (failed) process.exitCode = 1;
 }
 
 try {
