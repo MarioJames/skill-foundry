@@ -27,9 +27,9 @@ function git(args: string[], cwd: string): string {
   return result.stdout.toString().trim();
 }
 
-function wt(args: string[]): { code: number; json: any; stderr: string } {
+function wt(args: string[], extraEnv?: Record<string, string>): { code: number; json: any; stderr: string } {
   const result = Bun.spawnSync(["bun", script, ...args], {
-    env: { ...GIT_ENV, AGENT_WORKTREE_ROOT: worktreeRoot },
+    env: { ...GIT_ENV, AGENT_WORKTREE_ROOT: worktreeRoot, ...extraEnv },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -205,6 +205,112 @@ describe("remove", () => {
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("主工作树");
   });
+
+  test("reclaims a worktree created from --base origin/test after squash merge into origin/test without --force", () => {
+    const origin = join(fixtureRoot, "origin.git");
+    git(["clone", "-q", "--bare", repo, origin], fixtureRoot);
+    git(["remote", "add", "origin", origin], repo);
+    git(["push", "-q", "origin", "main:test"], repo);
+    git(["fetch", "-q", "origin"], repo);
+
+    const added = wt(["add", "--repo", repo, "--name", "on-test", "--branch", "feat/on-test", "--base", "origin/test", "--no-install"]);
+    expect(added.code).toBe(0);
+    const path = added.json.cwd;
+    writeFileSync(join(path, "modal.txt"), "modal\n");
+    git(["add", "modal.txt"], path);
+    git(["commit", "-q", "-m", "modal"], path);
+    // Simulate pushing with -u which rewrites branch upstream to origin/feat/on-test.
+    git(["push", "-q", "-u", "origin", "feat/on-test"], path);
+
+    // Merge into origin/test from another clone (origin/main stays behind).
+    const other = join(fixtureRoot, "other");
+    git(["clone", "-q", origin, other], fixtureRoot);
+    git(["checkout", "-q", "test"], other);
+    git(["merge", "-q", "--squash", "origin/feat/on-test"], other);
+    git(["commit", "-q", "-m", "squash feat/on-test into test"], other);
+    git(["push", "-q", "origin", "test"], other);
+
+    // Even before local repo fetches origin/test, wt remove auto-fetches recorded base and deletes worktree + branch.
+    const removed = wt(["remove", "--path", path]);
+    expect(removed.code).toBe(0);
+    expect(removed.stderr).toBe("");
+    expect(removed.json).toMatchObject({ ok: true, removed: path, branchDeleted: "feat/on-test", mergedInto: "origin/test" });
+    expect(existsSync(path)).toBe(false);
+    expect(git(["branch", "--list", "feat/on-test"], repo)).toBe("");
+  });
+
+  test("remove accepts --base and also verifies GitHub PRs merged into a non-default target branch", () => {
+    const origin = join(fixtureRoot, "origin.git");
+    git(["clone", "-q", "--bare", repo, origin], fixtureRoot);
+    const ghUrl = "https://github.com/example-org/example-app.git";
+    git(["remote", "add", "origin", ghUrl], repo);
+    git(["config", `url.${origin}.insteadOf`, ghUrl], repo);
+    git(["push", "-q", "origin", "main:test"], repo);
+    git(["fetch", "-q", "origin"], repo);
+
+    // Case 1: created without --base, merged into origin/test via PR -> resolved via gh PR evidence.
+    const added = wt(["add", "--repo", repo, "--name", "via-pr", "--branch", "feat/via-pr", "--no-install"]);
+    expect(added.code).toBe(0);
+    const path = added.json.cwd;
+    writeFileSync(join(path, "pr.txt"), "pr\n");
+    git(["add", "pr.txt"], path);
+    git(["commit", "-q", "-m", "pr work"], path);
+    const headSha = git(["rev-parse", "HEAD"], path);
+    git(["push", "-q", "origin", "feat/via-pr"], path);
+
+    const other = join(fixtureRoot, "other-pr");
+    git(["clone", "-q", origin, other], fixtureRoot);
+    git(["checkout", "-q", "test"], other);
+    writeFileSync(join(other, "pr.txt"), "pr edited in squash\n");
+    git(["add", "pr.txt"], other);
+    git(["commit", "-q", "-m", "squash via PR #77"], other);
+    const mergeSha = git(["rev-parse", "HEAD"], other);
+    git(["push", "-q", "origin", "test"], other);
+
+    const bin = join(fixtureRoot, "fake-gh-wt");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(
+      join(fixtureRoot, "pr.json"),
+      JSON.stringify([
+        {
+          number: 77,
+          url: "https://github.com/example-org/example-app/pull/77",
+          headRefName: "feat/via-pr",
+          headRefOid: headSha,
+          baseRefName: "test",
+          mergeCommit: { oid: mergeSha },
+          isCrossRepository: false,
+        },
+      ]),
+    );
+    writeFileSync(join(bin, "gh"), `#!/bin/sh\ncat "${join(fixtureRoot, "pr.json")}"\n`, { mode: 0o755 });
+
+    const removed = wt(["remove", "--path", path], { PATH: `${bin}:${process.env.PATH}` });
+    expect(removed.code).toBe(0);
+    expect(removed.json).toMatchObject({
+      ok: true,
+      removed: path,
+      branchDeleted: "feat/via-pr",
+      mergedInto: "origin/test",
+      pr: "https://github.com/example-org/example-app/pull/77",
+    });
+
+    // Case 2: explicit --base origin/test works without gh.
+    const added2 = wt(["add", "--repo", repo, "--name", "explicit-base", "--branch", "feat/explicit-base", "--no-install"]);
+    const path2 = added2.json.cwd;
+    writeFileSync(join(path2, "e.txt"), "e\n");
+    git(["add", "e.txt"], path2);
+    git(["commit", "-q", "-m", "e"], path2);
+    git(["push", "-q", "origin", "feat/explicit-base"], path2);
+    git(["fetch", "-q", "origin", "feat/explicit-base"], other);
+    git(["merge", "-q", "--squash", "FETCH_HEAD"], other);
+    git(["commit", "-q", "-m", "squash explicit-base"], other);
+    git(["push", "-q", "origin", "test"], other);
+
+    const removed2 = wt(["remove", "--path", path2, "--base", "test"]);
+    expect(removed2.code).toBe(0);
+    expect(removed2.json).toMatchObject({ ok: true, removed: path2, branchDeleted: "feat/explicit-base", mergedInto: "origin/test" });
+  });
 });
 
 describe("gc", () => {
@@ -254,5 +360,30 @@ describe("gc", () => {
     const fresh = listed.json.worktrees.find((entry: { path: string }) => entry.path.endsWith("fresh"));
     expect(fresh).toMatchObject({ action: "keep" });
     expect(fresh.reason).toContain("最近");
+  });
+
+  test("gc reclaims an idle worktree created from --base origin/test once merged into origin/test", () => {
+    const origin = join(fixtureRoot, "origin-gc.git");
+    git(["clone", "-q", "--bare", repo, origin], fixtureRoot);
+    git(["remote", "add", "origin", origin], repo);
+    git(["push", "-q", "origin", "main:test"], repo);
+    git(["fetch", "-q", "origin"], repo);
+
+    const added = wt(["add", "--repo", repo, "--name", "gc-test", "--branch", "feat/gc-test", "--base", "origin/test", "--no-install"]);
+    const path = added.json.cwd;
+    writeFileSync(join(path, "g.txt"), "g\n");
+    git(["add", "g.txt"], path);
+    git(["commit", "-q", "-m", "g"], path);
+    git(["push", "-q", "origin", "feat/gc-test:test"], path);
+    git(["fetch", "-q", "origin"], repo);
+
+    const applied = wt(["gc", "--workspace", workspace, "--min-idle", "0m", "--apply", "--json"]);
+    expect(applied.code).toBe(0);
+    expect(applied.json.worktrees.find((item: any) => item.path === path)).toMatchObject({
+      action: "remove",
+      done: "已删除，分支 feat/gc-test 已删除",
+    });
+    expect(existsSync(path)).toBe(false);
+    expect(git(["branch", "--list", "feat/gc-test"], repo)).toBe("");
   });
 });

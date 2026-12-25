@@ -103,11 +103,178 @@ export function trustedDefaultRef(repo: string, name = remoteDefault(repo)): str
   return defaultRef(repo);
 }
 
+export function isGitHubOrigin(repo: string): boolean {
+  const effective = git(repo, "remote", "get-url", "origin");
+  if (effective.ok && /github\.com[:/]/u.test(effective.out)) return true;
+  const raw = git(repo, "config", "--get", "remote.origin.url");
+  return raw.ok && /github\.com[:/]/u.test(raw.out);
+}
+
+export function refExists(repo: string, ref: string): boolean {
+  return git(repo, "rev-parse", "--verify", "-q", ref).ok;
+}
+
+export function fetchRemoteBranch(repo: string, branchName: string): boolean {
+  return git(
+    repo,
+    "fetch",
+    "--no-recurse-submodules",
+    "--quiet",
+    "origin",
+    `+refs/heads/${branchName}:refs/remotes/origin/${branchName}`,
+  ).ok;
+}
+
+/**
+ * Resolves a caller-supplied --base branch/ref (e.g. `test`, `origin/test`, `refs/remotes/origin/test`).
+ * Prefers `origin/<name>` when origin exists; falls back to a local branch ref.
+ */
+export function resolveTargetRef(repo: string, spec: string, hasOrigin: boolean): { ref: string; branchName: string } | null {
+  const trimmed = spec.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("refs/remotes/origin/")) {
+    const branchName = trimmed.slice("refs/remotes/origin/".length);
+    return refExists(repo, trimmed) ? { ref: `origin/${branchName}`, branchName } : null;
+  }
+  if (trimmed.startsWith("refs/heads/")) {
+    const branchName = trimmed.slice("refs/heads/".length);
+    return refExists(repo, trimmed) ? { ref: branchName, branchName } : null;
+  }
+  if (trimmed.startsWith("origin/")) {
+    const branchName = trimmed.slice("origin/".length);
+    return refExists(repo, `refs/remotes/origin/${branchName}`) ? { ref: `origin/${branchName}`, branchName } : null;
+  }
+  if (hasOrigin && refExists(repo, `refs/remotes/origin/${trimmed}`)) {
+    return { ref: `origin/${trimmed}`, branchName: trimmed };
+  }
+  if (refExists(repo, `refs/heads/${trimmed}`)) {
+    return { ref: trimmed, branchName: trimmed };
+  }
+  return null;
+}
+
+/**
+ * Returns a branch's recorded integration base ref (other than itself):
+ * 1. `branch.<name>.wtBase` written by `wt.ts add --base <ref>`
+ * 2. git's upstream tracking ref when it points to a different branch name (e.g. `origin/test` for `feat/foo`)
+ */
+export function branchBaseRef(repo: string, branch: string | null): string | null {
+  if (!branch) return null;
+  const recorded = git(repo, "config", "--get", `branch.${branch}.wtBase`).out.trim();
+  if (recorded) {
+    const normalized = recorded.replace(/^refs\/remotes\//u, "").replace(/^refs\/heads\//u, "");
+    const baseName = normalized.startsWith("origin/") ? normalized.slice("origin/".length) : normalized;
+    const fullRef = normalized.startsWith("origin/") ? `refs/remotes/${normalized}` : `refs/heads/${normalized}`;
+    if (baseName !== branch && refExists(repo, fullRef)) return normalized;
+  }
+  const remote = git(repo, "config", "--get", `branch.${branch}.remote`).out.trim();
+  const merge = git(repo, "config", "--get", `branch.${branch}.merge`).out.trim();
+  const remoteBranch = merge.startsWith("refs/heads/") ? merge.slice("refs/heads/".length) : "";
+  if (remote && remoteBranch && remoteBranch !== branch && refExists(repo, `refs/remotes/${remote}/${remoteBranch}`)) {
+    return `${remote}/${remoteBranch}`;
+  }
+  return null;
+}
+
 export function isAncestor(repo: string, commit: string, ref: string): boolean {
   return git(repo, "merge-base", "--is-ancestor", commit, ref).ok;
 }
 
 export type MergeEvidence = "ancestor" | "rebased" | "squashed";
+
+export interface PullRequest {
+  number: number;
+  url: string;
+  headRefName: string;
+  headRefOid?: string;
+  baseRefName?: string;
+  mergeCommit?: { oid: string } | null;
+  isCrossRepository: boolean;
+}
+
+export function pullRequests(repo: string, state: "open" | "merged", head?: string): PullRequest[] | null {
+  const fields =
+    state === "open"
+      ? "number,url,headRefName,baseRefName,isCrossRepository"
+      : "number,url,headRefName,headRefOid,baseRefName,mergeCommit,isCrossRepository";
+  const args = ["gh", "pr", "list", "--state", state, "--limit", head ? "20" : "1000", "--json", fields];
+  if (head) args.push("--head", head);
+  const result = run(args, repo);
+  if (!result.ok) return null;
+  try {
+    return (JSON.parse(result.out) as PullRequest[]).filter((pr) => !pr.isCrossRepository);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Finds a merged PR covering `(branch, sha)` whose merge commit is present on a valid target ref.
+ * - When `explicitTargetRef` is set, the merge commit must be an ancestor of `explicitTargetRef`.
+ * - Otherwise, accepts `defaultRef` or any active remote base branch `origin/<pr.baseRefName>` that still exists.
+ * - When `allowShaOnlyMatch` is true (local branches that may have been pushed under another name),
+ *   also matches exact `pr.headRefOid === sha`.
+ */
+export function findCoveringMergedPr(
+  repo: string,
+  mergedPrs: PullRequest[] | null,
+  branch: string,
+  sha: string,
+  options: {
+    defaultRef: string | null;
+    explicitTargetRef?: string | null;
+    allowShaOnlyMatch?: boolean;
+    fetchMissingBase?: boolean;
+  },
+): { pr: PullRequest; target: string } | null {
+  if (!mergedPrs) return null;
+  const matches = (pr: PullRequest): boolean => {
+    if (!pr.headRefOid || !pr.mergeCommit?.oid) return false;
+    if (pr.headRefName === branch) {
+      return pr.headRefOid === sha || isAncestor(repo, sha, pr.headRefOid);
+    }
+    return Boolean(options.allowShaOnlyMatch && pr.headRefOid === sha);
+  };
+  for (const pr of mergedPrs) {
+    if (!matches(pr)) continue;
+    const mergeOid = pr.mergeCommit!.oid;
+    if (options.explicitTargetRef) {
+      if (isAncestor(repo, mergeOid, options.explicitTargetRef)) return { pr, target: options.explicitTargetRef };
+      continue;
+    }
+    if (options.defaultRef && isAncestor(repo, mergeOid, options.defaultRef)) {
+      return { pr, target: options.defaultRef };
+    }
+    if (pr.baseRefName) {
+      const baseRef = `origin/${pr.baseRefName}`;
+      const fullBaseRef = `refs/remotes/${baseRef}`;
+      if (refExists(repo, fullBaseRef) && isAncestor(repo, mergeOid, baseRef)) {
+        return { pr, target: baseRef };
+      }
+      if (options.fetchMissingBase && fetchRemoteBranch(repo, pr.baseRefName)) {
+        if (refExists(repo, fullBaseRef) && isAncestor(repo, mergeOid, baseRef)) {
+          return { pr, target: baseRef };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+export function mergeEvidenceAny(
+  repo: string,
+  tip: string,
+  refs: (string | null | undefined)[],
+): { ref: string; evidence: MergeEvidence } | null {
+  const seen = new Set<string>();
+  for (const ref of refs) {
+    if (!ref || seen.has(ref)) continue;
+    seen.add(ref);
+    const evidence = mergeEvidence(repo, tip, ref);
+    if (evidence) return { ref, evidence };
+  }
+  return null;
+}
 
 function patchId(repo: string, diff: string): string | null {
   return run(["git", "-C", repo, "patch-id", "--stable"], undefined, `commit ${"0".repeat(40)}\n${diff}`).out.split(" ")[0] || null;

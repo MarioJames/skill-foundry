@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,8 +23,12 @@ function git(args: string[], cwd = repo): string {
   return result.stdout.toString().trim();
 }
 
-function branchCli(args: string[]): { code: number; json: any; stderr: string } {
-  const result = Bun.spawnSync(["bun", script, "--repo", repo, "--json", ...args], { env: GIT_ENV, stdout: "pipe", stderr: "pipe" });
+function branchCli(args: string[], extraEnv?: Record<string, string>): { code: number; json: any; stderr: string } {
+  const result = Bun.spawnSync(["bun", script, "--repo", repo, "--json", ...args], {
+    env: { ...GIT_ENV, ...extraEnv },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
   const stdout = result.stdout.toString();
   let json: any = null;
   try {
@@ -128,6 +132,182 @@ describe("classification", () => {
     const result = branchCli(["--branch", "one", "--branch", "ghost"]);
     expect(result.json.decisions.map((item: any) => item.branch)).toEqual(["one"]);
     expect(result.json.missing).toEqual(["ghost"]);
+  });
+
+  test("--base judges merges against the specified integration branch and protects it", () => {
+    git(["checkout", "-q", "-b", "test", "main"]);
+    commit("test-base.txt", "test\n");
+    git(["push", "-q", "-u", "origin", "test"]);
+
+    git(["checkout", "-q", "-b", "feat/on-test", "test"]);
+    commit("feat-1.txt", "feat1\n");
+    commit("feat-2.txt", "feat2\n");
+    git(["checkout", "-q", "test"]);
+    git(["merge", "-q", "--squash", "feat/on-test"]);
+    git(["commit", "-q", "-m", "squash into test"]);
+    git(["push", "-q", "origin", "test"]);
+    git(["checkout", "-q", "main"]);
+
+    // Default without --base keeps feat/on-test when it has no wtBase/upstream/PR.
+    expect(decision(branchCli(["--branch", "feat/on-test"]).json, "local", "feat/on-test")).toMatchObject({ action: "keep" });
+
+    // With --base test, feat/on-test is deletable and test itself is kept.
+    const result = branchCli(["--base", "test"]);
+    expect(result.code).toBe(0);
+    expect(result.json.baseRef).toBe("origin/test");
+    expect(decision(result.json, "local", "feat/on-test")).toMatchObject({ action: "delete", evidence: "squashed" });
+    expect(decision(result.json, "local", "test")).toMatchObject({ action: "keep", reason: "目标分支" });
+    expect(decision(result.json, "local", "main")).toMatchObject({ action: "keep", reason: "默认分支" });
+
+    // Nonexistent --base fails explicitly.
+    expect(branchCli(["--base", "no-such-branch"]).code).toBe(1);
+  });
+
+  test("recognises local branches merged into their recorded integration base without --base", () => {
+    git(["checkout", "-q", "-b", "test", "main"]);
+    commit("test-init.txt", "test\n");
+    git(["push", "-q", "-u", "origin", "test"]);
+
+    git(["checkout", "-q", "-b", "feat/from-test", "origin/test"]);
+    commit("f1.txt", "f1\n");
+    commit("f2.txt", "f2\n");
+    git(["config", "branch.feat/from-test.wtBase", "origin/test"]);
+    // Simulate push -u changing upstream to origin/feat/from-test; wtBase preserves origin/test.
+    git(["push", "-q", "-u", "origin", "feat/from-test"]);
+
+    git(["checkout", "-q", "test"]);
+    git(["merge", "-q", "--squash", "feat/from-test"]);
+    git(["commit", "-q", "-m", "squash into test"]);
+    git(["push", "-q", "origin", "test"]);
+    git(["checkout", "-q", "main"]);
+
+    const result = branchCli(["--branch", "feat/from-test"]);
+    expect(result.code).toBe(0);
+    expect(decision(result.json, "local", "feat/from-test")).toMatchObject({
+      action: "delete",
+      evidence: "squashed",
+      reason: "origin/test 已 squash 合入",
+    });
+  });
+
+  test("recognises GitHub PRs merged into an active non-default branch, protects active targets and guards missing targets", () => {
+    // Point origin at a github.com URL backed by the local bare fixture via url.insteadOf.
+    const ghUrl = "https://github.com/example-org/example-repo.git";
+    git(["remote", "set-url", "origin", ghUrl]);
+    git(["config", `url.${origin}.insteadOf`, ghUrl]);
+
+    // Integration branch `test` starts at same commit as main to verify it is protected even when ancestor of main.
+    git(["checkout", "-q", "-b", "test", "main"]);
+    git(["push", "-q", "-u", "origin", "test"]);
+
+    // 1. Branch merged into `test` via PR #42 (squash), not in `main`.
+    git(["checkout", "-q", "-b", "feat/mcp-modal", "test"]);
+    const featHead = commit("modal.txt", "modal\n");
+    git(["push", "-q", "-u", "origin", "feat/mcp-modal"]);
+    git(["checkout", "-q", "test"]);
+    git(["merge", "-q", "--squash", "feat/mcp-modal"]);
+    const mergeOnTest = commit("modal-squash.txt", "merged\n");
+    git(["push", "-q", "origin", "test"]);
+
+    // 2. Local branch pushed under another name, exact headRefOid match.
+    git(["branch", "wt/renamed-local", featHead]);
+
+    // 3. Branch with a new unmerged commit after an older PR merged.
+    git(["checkout", "-q", "-b", "feat/reused", featHead]);
+    commit("after-merge.txt", "new work\n");
+
+    // 4. Branch merged into a deleted remote base (`ghost-base`) -> must be kept.
+    git(["checkout", "-q", "-b", "feat/dropped-base", "main"]);
+    const droppedHead = commit("dropped.txt", "dropped\n");
+
+    // 5. Branch targeted by an open PR -> must be kept even though ancestor of main.
+    git(["checkout", "-q", "-b", "staging", "main"]);
+    git(["push", "-q", "-u", "origin", "staging"]);
+
+    // 6. Branch equal to main to verify `test` protection vs normal branch.
+    git(["checkout", "-q", "main"]);
+    git(["branch", "-f", "test-at-main", "main"]);
+    git(["push", "-q", "origin", "test-at-main"]);
+
+    const bin = join(fixtureRoot, "fake-gh");
+    mkdirSync(bin, { recursive: true });
+    const openJson = JSON.stringify([
+      { number: 99, url: "https://github.com/example-org/example-repo/pull/99", headRefName: "feat/into-staging", baseRefName: "staging", isCrossRepository: false },
+    ]);
+    const mergedJson = JSON.stringify([
+      {
+        number: 42,
+        url: "https://github.com/example-org/example-repo/pull/42",
+        headRefName: "feat/mcp-modal",
+        headRefOid: featHead,
+        baseRefName: "test",
+        mergeCommit: { oid: mergeOnTest },
+        isCrossRepository: false,
+      },
+      {
+        number: 43,
+        url: "https://github.com/example-org/example-repo/pull/43",
+        headRefName: "feat/reused",
+        headRefOid: featHead,
+        baseRefName: "test",
+        mergeCommit: { oid: mergeOnTest },
+        isCrossRepository: false,
+      },
+      {
+        number: 44,
+        url: "https://github.com/example-org/example-repo/pull/44",
+        headRefName: "feat/dropped-base",
+        headRefOid: droppedHead,
+        baseRefName: "ghost-base",
+        mergeCommit: { oid: mergeOnTest },
+        isCrossRepository: false,
+      },
+      {
+        number: 45,
+        url: "https://github.com/example-org/example-repo/pull/45",
+        headRefName: "feat/old",
+        headRefOid: droppedHead,
+        baseRefName: "test-at-main",
+        mergeCommit: { oid: mergeOnTest },
+        isCrossRepository: false,
+      },
+    ]);
+    writeFileSync(join(fixtureRoot, "open.json"), openJson);
+    writeFileSync(join(fixtureRoot, "merged.json"), mergedJson);
+    writeFileSync(
+      join(bin, "gh"),
+      `#!/bin/sh
+if echo "$*" | grep -q -- "--state open"; then
+  cat "${join(fixtureRoot, "open.json")}"
+else
+  cat "${join(fixtureRoot, "merged.json")}"
+fi
+`,
+      { mode: 0o755 },
+    );
+
+    const result = branchCli(["--remote"], { PATH: `${bin}:${process.env.PATH}` });
+    expect(result.code).toBe(0);
+    expect(decision(result.json, "local", "feat/mcp-modal")).toMatchObject({
+      action: "delete",
+      evidence: "pull-request",
+      reason: "PR #42 已合入 origin/test",
+    });
+    expect(decision(result.json, "remote", "feat/mcp-modal")).toMatchObject({
+      action: "delete",
+      evidence: "pull-request",
+      reason: "PR #42 已合入 origin/test",
+    });
+    expect(decision(result.json, "local", "wt/renamed-local")).toMatchObject({
+      action: "delete",
+      evidence: "pull-request",
+      reason: "PR #42 已合入 origin/test",
+    });
+    expect(decision(result.json, "local", "feat/reused")).toMatchObject({ action: "keep" });
+    expect(decision(result.json, "local", "feat/dropped-base")).toMatchObject({ action: "keep" });
+    expect(decision(result.json, "local", "staging")).toMatchObject({ action: "keep", reason: "PR #99 以该分支为目标" });
+    expect(decision(result.json, "local", "test-at-main")).toMatchObject({ action: "keep", reason: "活跃合入目标分支" });
+    expect(decision(result.json, "local", "test")).toMatchObject({ action: "keep", reason: "活跃合入目标分支" });
   });
 });
 

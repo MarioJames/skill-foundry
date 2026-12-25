@@ -1,18 +1,33 @@
 #!/usr/bin/env bun
-// Reclaims branches whose work already reached the default branch, locally and on origin.
+// Reclaims branches whose work already reached the default branch or an active integration target, locally and on origin.
 
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
-import { git, isAncestor, lines, mergeEvidence, remoteDefault, run, type MergeEvidence } from "./lib/git";
+import {
+  branchBaseRef,
+  findCoveringMergedPr,
+  git,
+  isGitHubOrigin,
+  lines,
+  mergeEvidenceAny,
+  pullRequests,
+  refExists,
+  remoteDefault,
+  resolveTargetRef,
+  type MergeEvidence,
+} from "./lib/git";
 
 const HELP = `用法:
-  bun branch.ts --repo <仓库> [--branch <分支>]... [--remote] [--apply --record <文件>] [--json]
+  bun branch.ts --repo <仓库> [--base <分支>] [--branch <分支>]... [--remote] [--apply --record <文件>] [--json]
 
-先 fetch --prune origin，按远端实际默认分支判断每个分支的成果是否已合入：
-  本地分支  内容已在默认分支上（祖先、rebase 或 squash 合入），或有已合入的 PR 覆盖分支头，标 delete；
-  远端分支  加 --remote 才处理；GitHub 仓库要求有已合入的 PR 覆盖分支头且合并提交在默认分支上，
-            其他远端按内容判断。
-默认分支、在任一工作树检出的分支、有未关闭 PR 的分支、有未合入提交的分支一律 keep。
+先 fetch --prune origin，按远端实际默认分支（或 --base 指定的目标分支）判断每个分支的成果是否已合入：
+  本地分支  内容已在目标分支上（祖先、rebase 或 squash 合入），或有已合入的 PR 覆盖分支头（合入提交在默认分支
+            或仍存在的远端 PR 目标分支上），标 delete；
+  远端分支  加 --remote 才处理；GitHub 仓库要求有已合入的 PR 覆盖分支头且合并提交在默认分支或仍存在的远端
+            PR 目标分支上（指定 --base 时要求在 --base 上），其他远端按内容判断。
+默认分支、--base 目标分支、活跃合入目标分支、在任一工作树检出的分支、有未关闭 PR（作为源或目标）的分支、
+有未合入提交的分支一律 keep。
+--base 指定合入判定基准分支（如 test 或 origin/test），适合非默认分支作为日常集成分支的仓库。
 --branch 只处理指定分支（可多次）；不传时盘点整个仓库。
 默认只列出；--apply 执行删除，必须同时用 --record 指定一个新的记录文件，写入每个分支删除前的 SHA 和证据。
 远端删除带 --force-with-lease，分支头在判断后被别人更新时拒绝删除。`;
@@ -20,15 +35,6 @@ const HELP = `用法:
 class UsageError extends Error {}
 
 type Scope = "local" | "remote";
-
-interface PullRequest {
-  number: number;
-  url: string;
-  headRefName: string;
-  headRefOid?: string;
-  mergeCommit?: { oid: string } | null;
-  isCrossRepository: boolean;
-}
 
 interface Decision {
   scope: Scope;
@@ -42,7 +48,7 @@ interface Decision {
 }
 
 function parseFlags(argv: string[]) {
-  const options = { repo: "", branches: [] as string[], remote: false, apply: false, record: "", json: false };
+  const options = { repo: "", base: "", branches: [] as string[], remote: false, apply: false, record: "", json: false };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     const value = () => {
@@ -51,6 +57,7 @@ function parseFlags(argv: string[]) {
       return next;
     };
     if (arg === "--repo") options.repo = resolve(value());
+    else if (arg === "--base") options.base = value();
     else if (arg === "--branch") options.branches.push(value());
     else if (arg === "--record") options.record = resolve(value());
     else if (arg === "--remote") options.remote = true;
@@ -91,13 +98,6 @@ function branchTips(repo: string, prefix: string): Map<string, string> {
   return tips;
 }
 
-function pullRequests(repo: string, state: "open" | "merged"): PullRequest[] | null {
-  const fields = state === "open" ? "number,url,headRefName,isCrossRepository" : "number,url,headRefName,headRefOid,mergeCommit,isCrossRepository";
-  const result = run(["gh", "pr", "list", "--state", state, "--limit", "1000", "--json", fields], repo);
-  if (!result.ok) return null;
-  return (JSON.parse(result.out) as PullRequest[]).filter((pr) => !pr.isCrossRepository);
-}
-
 function inspect(options: ReturnType<typeof parseFlags>) {
   const { repo } = options;
   mustGit(repo, "rev-parse", "--git-dir");
@@ -106,7 +106,7 @@ function inspect(options: ReturnType<typeof parseFlags>) {
   let ref: string;
   const notes: string[] = [];
   if (originUrl.ok) {
-    mustGit(repo, "fetch", "--prune", "--quiet", "origin");
+    mustGit(repo, "fetch", "--prune", "--no-recurse-submodules", "--quiet", "origin");
     const name = remoteDefault(repo);
     if (!name) throw new Error("无法从 origin 读取默认分支");
     defaultName = name;
@@ -121,7 +121,12 @@ function inspect(options: ReturnType<typeof parseFlags>) {
     notes.push("没有 origin，只按本地默认分支判断");
   }
 
-  const github = originUrl.ok && /github\.com[:/]/u.test(originUrl.out);
+  const explicitTarget = options.base ? resolveTargetRef(repo, options.base, originUrl.ok) : null;
+  if (options.base && !explicitTarget) {
+    throw new Error(`找不到 --base 指定的目标分支：${options.base}`);
+  }
+
+  const github = isGitHubOrigin(repo);
   const openPrs = github ? pullRequests(repo, "open") : [];
   const mergedPrs = github ? pullRequests(repo, "merged") : [];
   if (github && (!openPrs || !mergedPrs)) notes.push("gh 查询 PR 失败：远端分支一律保留，本地分支只按内容判断，有未关闭 PR 的情况无法识别");
@@ -129,35 +134,55 @@ function inspect(options: ReturnType<typeof parseFlags>) {
   const wanted = options.branches.length > 0 ? new Set(options.branches) : null;
   const worktrees = checkedOut(repo);
 
-  const prCovering = (branch: string, sha: string) =>
-    mergedPrs?.find(
-      (pr) =>
-        pr.headRefName === branch &&
-        pr.headRefOid &&
-        pr.mergeCommit &&
-        (pr.headRefOid === sha || isAncestor(repo, sha, pr.headRefOid)) &&
-        isAncestor(repo, pr.mergeCommit.oid, ref),
-    );
+  const isActiveIntegrationTarget = (branch: string, sha: string): boolean => {
+    if (!mergedPrs || !originUrl.ok) return false;
+    if (!refExists(repo, `refs/remotes/origin/${branch}`)) return false;
+    if (!mergedPrs.some((pr) => pr.baseRefName === branch)) return false;
+    const selfCovered = findCoveringMergedPr(repo, mergedPrs, branch, sha, {
+      defaultRef: ref,
+      explicitTargetRef: explicitTarget?.ref ?? null,
+    });
+    return !selfCovered;
+  };
 
   const decide = (scope: Scope, branch: string, sha: string): Decision => {
     const base = { scope, branch, sha };
     if (branch === defaultName) return { ...base, action: "keep", reason: "默认分支" };
+    if (explicitTarget && branch === explicitTarget.branchName) return { ...base, action: "keep", reason: "目标分支" };
     if (scope === "local" && worktrees.has(branch)) return { ...base, action: "keep", reason: `在 ${worktrees.get(branch)} 检出` };
     const open = openPrs?.find((pr) => pr.headRefName === branch);
     if (open) return { ...base, action: "keep", reason: `PR #${open.number} 未关闭`, pr: open.url };
-    const pr = prCovering(branch, sha);
+    const openTarget = openPrs?.find((pr) => pr.baseRefName === branch);
+    if (openTarget) return { ...base, action: "keep", reason: `PR #${openTarget.number} 以该分支为目标`, pr: openTarget.url };
+    if (isActiveIntegrationTarget(branch, sha)) {
+      return { ...base, action: "keep", reason: "活跃合入目标分支" };
+    }
+
+    const covered = findCoveringMergedPr(repo, mergedPrs, branch, sha, {
+      defaultRef: ref,
+      explicitTargetRef: explicitTarget?.ref ?? null,
+      allowShaOnlyMatch: scope === "local",
+    });
     if (scope === "remote" && github) {
       if (!openPrs || !mergedPrs) return { ...base, action: "keep", reason: "无法查询 PR" };
-      if (!pr) return { ...base, action: "keep", reason: `没有覆盖分支头 ${sha.slice(0, 10)} 且已合入 ${ref} 的 PR` };
-      return { ...base, action: "delete", reason: `PR #${pr.number} 已合入 ${ref}`, evidence: "pull-request", pr: pr.url };
+      if (!covered) {
+        const expected = explicitTarget ? explicitTarget.ref : `${ref} 或活跃目标分支`;
+        return { ...base, action: "keep", reason: `没有覆盖分支头 ${sha.slice(0, 10)} 且已合入 ${expected} 的 PR` };
+      }
+      return { ...base, action: "delete", reason: `PR #${covered.pr.number} 已合入 ${covered.target}`, evidence: "pull-request", pr: covered.pr.url };
     }
-    const evidence = mergeEvidence(repo, sha, ref);
-    if (evidence) {
-      const how = { ancestor: "已是其祖先", rebased: "提交已 rebase 合入", squashed: "已 squash 合入" }[evidence];
-      return { ...base, action: "delete", reason: `${ref} ${how}`, evidence, ...(pr ? { pr: pr.url } : {}) };
+    const candidateRefs = explicitTarget
+      ? [explicitTarget.ref]
+      : [ref, scope === "local" ? branchBaseRef(repo, branch) : null];
+    const matched = mergeEvidenceAny(repo, sha, candidateRefs);
+    if (matched) {
+      const how = { ancestor: "已是其祖先", rebased: "提交已 rebase 合入", squashed: "已 squash 合入" }[matched.evidence];
+      return { ...base, action: "delete", reason: `${matched.ref} ${how}`, evidence: matched.evidence, ...(covered ? { pr: covered.pr.url } : {}) };
     }
-    if (pr) return { ...base, action: "delete", reason: `PR #${pr.number} 已合入 ${ref}`, evidence: "pull-request", pr: pr.url };
-    return { ...base, action: "keep", reason: `有未合入 ${ref} 的提交` };
+    if (covered) {
+      return { ...base, action: "delete", reason: `PR #${covered.pr.number} 已合入 ${covered.target}`, evidence: "pull-request", pr: covered.pr.url };
+    }
+    return { ...base, action: "keep", reason: `有未合入 ${explicitTarget ? explicitTarget.ref : ref} 的提交` };
   };
 
   const decisions: Decision[] = [];
@@ -171,7 +196,14 @@ function inspect(options: ReturnType<typeof parseFlags>) {
   }
   const seen = new Set(decisions.map((decision) => decision.branch));
   const missing = options.branches.filter((branch) => !seen.has(branch));
-  return { repo, defaultRef: ref, notes, missing, decisions };
+  return {
+    repo,
+    defaultRef: ref,
+    ...(explicitTarget ? { baseRef: explicitTarget.ref } : {}),
+    notes,
+    missing,
+    decisions,
+  };
 }
 
 function apply(report: ReturnType<typeof inspect>, record: string) {
@@ -202,7 +234,7 @@ function apply(report: ReturnType<typeof inspect>, record: string) {
 
 function print(report: ReturnType<typeof inspect>, applied: boolean, record: string): void {
   const out = [applied ? `${report.repo} 分支清理结果（记录：${record}）：` : `${report.repo} 分支盘点（只列出，加 --apply --record <文件> 执行）：`];
-  out.push(`  默认分支 ${report.defaultRef}`);
+  out.push(report.baseRef ? `  默认分支 ${report.defaultRef}，判定基准 ${report.baseRef}` : `  默认分支 ${report.defaultRef}`);
   for (const note of report.notes) out.push(`  注意：${note}`);
   for (const branch of report.missing) out.push(`  [不存在] ${branch}`);
   for (const item of report.decisions) {

@@ -5,17 +5,24 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, 
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import {
+  branchBaseRef,
   defaultRef,
+  fetchRemoteBranch,
+  findCoveringMergedPr,
   findRepositories,
   git,
+  isGitHubOrigin,
   lastActivity,
   lines,
   listWorktrees,
   mainWorktree,
   mergeEvidence,
+  mergeEvidenceAny,
   processesInside,
+  pullRequests,
   remoteDefault,
   remoteDefaults,
+  resolveTargetRef,
   run,
   trustedDefaultRef,
   worktreeGitDir,
@@ -24,16 +31,17 @@ import {
 
 const HELP = `用法:
   bun wt.ts add --repo <仓库> --name <任务名> [--branch <分支>] [--base <提交>] [--no-install]
-  bun wt.ts remove --path <worktree> [--force]
+  bun wt.ts remove --path <worktree> [--base <分支>] [--force]
   bun wt.ts gc --workspace <工作区根>... [--min-idle <时长>] [--apply] [--json]
 
 add     在 $AGENT_WORKTREE_ROOT（默认 ~/.local/share/worktrees）/<仓库名>/<任务名> 建 worktree：
         从 --base（默认先 fetch origin 实际的默认分支；不是主仓库当前检出的分支）新建分支（默认 wt/<任务名>），
-        或检出 --branch 指定的已有分支；链接仓库的 .env，
+        显式传入分支作为 --base 时会记录为该分支的目标基准；或检出 --branch 指定的已有分支；链接仓库的 .env，
         子模块优先从主仓库本地副本检出，按锁文件离线安装依赖。stdout 输出 JSON。
 remove  核对无未提交改动、无未合入提交、无进程占用后删除 worktree，并删除已合入的任务分支；
-        祖先、rebase、squash 合入都算已合入。远端还有同名分支时在 remoteBranch 中列出，由 branch.ts 处理。
-        --force 跳过前两项核对，保留未合入的分支；有进程占用时始终拒绝。
+        祖先、rebase、squash 合入默认分支或记录的目标基准（或 --base 指定分支），以及 GitHub 已合入 PR
+        （合并提交在默认分支或仍存在的远端目标分支上）都算已合入。远端还有同名分支时在 remoteBranch 中列出，
+        由 branch.ts 处理。--force 跳过前两项核对，保留未合入的分支；有进程占用时始终拒绝。
 gc      列出工作区内所有仓库的 worktree（不论由谁创建）：失效记录标 prune（HEAD 不在任何分支上的保留），
         已合入、无改动、无进程且闲置超过 --min-idle（默认 24h）的标 remove，其余 keep。
         默认只列出；加 --apply 才执行。`;
@@ -194,8 +202,9 @@ function add(flags: Map<string, string[]>) {
   const path = join(worktreeRoot(), basename(repo), name);
   if (existsSync(path)) fail(`目录已存在：${path}`);
   const explicitBranch = flags.get("branch")?.[0];
+  const explicitBase = flags.get("base")?.[0];
   const branch = explicitBranch ?? `wt/${name}`;
-  const { base, baseNote } = chooseBase(repo, flags.get("base")?.[0]);
+  const { base, baseNote } = chooseBase(repo, explicitBase);
   mkdirSync(join(worktreeRoot(), basename(repo)), { recursive: true });
 
   if (branchExists(repo, branch)) {
@@ -203,6 +212,12 @@ function add(flags: Map<string, string[]>) {
     mustGit(repo, "worktree", "add", path, branch);
   } else {
     mustGit(repo, "worktree", "add", "-b", branch, path, base);
+  }
+  if (explicitBase) {
+    const target = resolveTargetRef(repo, explicitBase, git(repo, "remote", "get-url", "origin").ok);
+    if (target && target.branchName !== branch) {
+      git(repo, "config", `branch.${branch}.wtBase`, target.ref);
+    }
   }
 
   const submodules = checkoutSubmodules(repo, path);
@@ -236,22 +251,80 @@ function assess(repo: string, entry: WorktreeEntry, ref: string | null, minIdle:
   if (entry.locked) return { ...base, action: "keep", reason: "已锁定" };
   const dirty = git(entry.path, "status", "--porcelain", "--untracked-files=normal").out.trim();
   if (dirty) return { ...base, action: "keep", reason: "有未提交改动" };
-  if (!ref) return { ...base, action: "keep", reason: "无法确定默认分支" };
-  if (!mergeEvidence(repo, entry.head, ref)) return { ...base, action: "keep", reason: `有未合入 ${ref} 的提交` };
+  const recordedBase = branchBaseRef(repo, entry.branch);
+  if (!ref && !recordedBase) return { ...base, action: "keep", reason: "无法确定默认分支" };
+  const matched = mergeEvidenceAny(repo, entry.head, [ref, recordedBase]);
+  if (!matched) return { ...base, action: "keep", reason: `有未合入 ${ref ?? recordedBase} 的提交` };
   const pids = processesInside(entry.path);
   if (pids.length > 0) return { ...base, action: "keep", reason: `进程 ${pids.slice(0, 5).join(",")} 正在使用` };
   const idle = Date.now() - lastActivity(entry.path);
   if (idle < minIdle) return { ...base, action: "keep", reason: `最近 ${Math.round(idle / 60_000)} 分钟内有活动` };
-  return { ...base, action: "remove", reason: `已合入 ${ref}、无改动、无进程占用` };
+  return { ...base, action: "remove", reason: `已合入 ${matched.ref}、无改动、无进程占用` };
 }
 
-function removeWorktree(repo: string, entry: WorktreeEntry, ref: string | null): string | null {
+function removeWorktree(repo: string, entry: WorktreeEntry, merged: boolean): string | null {
   mustGit(repo, "worktree", "remove", "--force", entry.path);
   let branchDeleted: string | null = null;
-  if (entry.branch && ref && branchExists(repo, entry.branch) && mergeEvidence(repo, entry.branch, ref)) {
-    if (git(repo, "branch", "-D", entry.branch).ok) branchDeleted = entry.branch;
+  if (entry.branch && merged && branchExists(repo, entry.branch)) {
+    const tip = git(repo, "rev-parse", "--verify", "-q", `refs/heads/${entry.branch}`).out.trim();
+    if (tip === entry.head && git(repo, "branch", "-D", entry.branch).ok) branchDeleted = entry.branch;
   }
   return branchDeleted;
+}
+
+function resolveWorktreeMerge(
+  repo: string,
+  entry: WorktreeEntry,
+  defaultTarget: string | null,
+  explicitBaseSpec: string | undefined,
+): { merged: boolean; mergedInto: string | null; checkedRef: string | null; pr?: string } {
+  const hasOrigin = git(repo, "remote", "get-url", "origin").ok;
+  if (explicitBaseSpec) {
+    let target = resolveTargetRef(repo, explicitBaseSpec, hasOrigin);
+    if (!target && hasOrigin) {
+      fetchRemoteBranch(repo, explicitBaseSpec.replace(/^origin\//u, ""));
+      target = resolveTargetRef(repo, explicitBaseSpec, hasOrigin);
+    }
+    if (!target) fail(`找不到 --base 指定的目标分支：${explicitBaseSpec}`);
+    if (mergeEvidence(repo, entry.head, target.ref)) {
+      return { merged: true, mergedInto: target.ref, checkedRef: target.ref };
+    }
+    if (target.ref.startsWith("origin/") && fetchRemoteBranch(repo, target.branchName)) {
+      if (mergeEvidence(repo, entry.head, target.ref)) {
+        return { merged: true, mergedInto: target.ref, checkedRef: target.ref };
+      }
+    }
+    if (isGitHubOrigin(repo) && entry.branch) {
+      const covered = findCoveringMergedPr(repo, pullRequests(repo, "merged", entry.branch), entry.branch, entry.head, {
+        defaultRef: null,
+        explicitTargetRef: target.ref,
+        allowShaOnlyMatch: true,
+      });
+      if (covered) return { merged: true, mergedInto: covered.target, checkedRef: target.ref, pr: covered.pr.url };
+    }
+    return { merged: false, mergedInto: null, checkedRef: target.ref };
+  }
+
+  const baseRef = branchBaseRef(repo, entry.branch);
+  const localMatch = mergeEvidenceAny(repo, entry.head, [defaultTarget, baseRef]);
+  if (localMatch) return { merged: true, mergedInto: localMatch.ref, checkedRef: localMatch.ref };
+  if (baseRef?.startsWith("origin/") && fetchRemoteBranch(repo, baseRef.slice("origin/".length))) {
+    if (mergeEvidence(repo, entry.head, baseRef)) return { merged: true, mergedInto: baseRef, checkedRef: baseRef };
+  }
+  if (defaultTarget?.startsWith("origin/") && fetchRemoteBranch(repo, defaultTarget.slice("origin/".length))) {
+    if (mergeEvidence(repo, entry.head, defaultTarget)) {
+      return { merged: true, mergedInto: defaultTarget, checkedRef: defaultTarget };
+    }
+  }
+  if (isGitHubOrigin(repo) && entry.branch) {
+    const covered = findCoveringMergedPr(repo, pullRequests(repo, "merged", entry.branch), entry.branch, entry.head, {
+      defaultRef: defaultTarget,
+      allowShaOnlyMatch: true,
+      fetchMissingBase: true,
+    });
+    if (covered) return { merged: true, mergedInto: covered.target, checkedRef: covered.target, pr: covered.pr.url };
+  }
+  return { merged: false, mergedInto: null, checkedRef: baseRef ?? defaultTarget };
 }
 
 function isReferenced(repo: string, commit: string): boolean {
@@ -284,16 +357,30 @@ function remove(flags: Map<string, string[]>) {
   const entry = listWorktrees(repo).find((candidate) => candidate.path === path);
   if (!entry) fail(`${repo} 没有登记这个 worktree：${path}`);
   const ref = trustedDefaultRef(repo);
+  const explicitBase = flags.get("base")?.[0];
   const pids = processesInside(path);
   if (pids.length > 0) fail(`进程 ${pids.join(",")} 正在使用 ${path}，先停止它们`);
+  let merged = false;
+  let mergedInto: string | null = null;
+  let pr: string | undefined;
   if (!flags.has("force")) {
     if (git(path, "status", "--porcelain", "--untracked-files=normal").out.trim()) fail(`有未提交的改动：${path}；确认可丢弃再加 --force`);
-    if (!ref) fail(`无法确定 ${repo} 的默认分支；确认已合入再加 --force`);
-    if (!mergeEvidence(repo, entry.head, ref)) fail(`有未合入 ${ref} 的提交：${path}；确认已另行合入或可丢弃再加 --force`);
+    const check = resolveWorktreeMerge(repo, entry, ref, explicitBase);
+    if (!check.merged) {
+      if (!check.checkedRef) fail(`无法确定 ${repo} 的默认分支；确认已合入再加 --force`);
+      fail(`有未合入 ${check.checkedRef} 的提交：${path}；确认已另行合入或可丢弃再加 --force`);
+    }
+    merged = true;
+    mergedInto = check.mergedInto;
+    pr = check.pr;
+  } else {
+    const localMatch = mergeEvidenceAny(repo, entry.head, [ref, branchBaseRef(repo, entry.branch)]);
+    merged = Boolean(localMatch);
+    mergedInto = localMatch?.ref ?? null;
   }
-  const branchDeleted = removeWorktree(repo, entry, ref);
+  const branchDeleted = removeWorktree(repo, entry, merged);
   const remoteBranch = entry.branch && git(repo, "rev-parse", "--verify", "-q", `refs/remotes/origin/${entry.branch}`).ok ? `origin/${entry.branch}` : null;
-  return { ok: true, removed: path, repo, branchDeleted, remoteBranch };
+  return { ok: true, removed: path, repo, branchDeleted, remoteBranch, ...(mergedInto ? { mergedInto } : {}), ...(pr ? { pr } : {}) };
 }
 
 async function gc(flags: Map<string, string[]>) {
@@ -312,7 +399,7 @@ async function gc(flags: Map<string, string[]>) {
       if (apply) {
         results.forEach((result, index) => {
           if (result.action !== "remove") return;
-          const deleted = removeWorktree(repo, entries[index], ref);
+          const deleted = removeWorktree(repo, entries[index], true);
           (result as Assessment & { done?: string }).done = deleted ? `已删除，分支 ${deleted} 已删除` : "已删除";
         });
         for (const result of results) {

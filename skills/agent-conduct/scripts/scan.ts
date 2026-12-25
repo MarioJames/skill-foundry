@@ -10,10 +10,11 @@ import { existsSync, lstatSync, readdirSync, realpathSync, rmSync } from "node:f
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import {
+  branchBaseRef,
   findRepositories,
   lines,
   listWorktrees,
-  mergeEvidence,
+  mergeEvidenceAny,
   processesInside,
   remoteDefaults,
   run,
@@ -170,7 +171,7 @@ function scanWorktrees(repo: string, ref: string | null): Worktree[] {
     path,
     branch,
     prunable,
-    merged: Boolean(ref && head && !prunable && mergeEvidence(repo, head, ref)),
+    merged: Boolean(head && !prunable && mergeEvidenceAny(repo, head, [ref, branchBaseRef(repo, branch)])),
     insideRepository: path.startsWith(repo + sep),
   }));
 }
@@ -187,12 +188,10 @@ function scanRepository(repo: string, remoteDefault: string | null): RepositoryR
     .filter((path) => ARTIFACT_NAME.test(basename(path.replace(/\/$/u, ""))));
   const current = run(["git", "-C", repo, "branch", "--show-current"]).out.trim();
   const defaultName = ref?.replace(/^origin\//u, "");
-  const mergedBranches = ref
-    ? lines(run(["git", "-C", repo, "for-each-ref", "--format=%(refname:short)", "refs/heads"]).out)
-        .filter((name) => name !== current && name !== defaultName && name !== "main" && name !== "master")
-        .filter((name) => mergeEvidence(repo, name, ref))
-        .sort()
-    : [];
+  const mergedBranches = lines(run(["git", "-C", repo, "for-each-ref", "--format=%(refname:short)", "refs/heads"]).out)
+    .filter((name) => name !== current && name !== defaultName && name !== "main" && name !== "master")
+    .filter((name) => Boolean(mergeEvidenceAny(repo, name, [ref, branchBaseRef(repo, name)])))
+    .sort();
   return { path: repo, defaultRef: ref, worktrees: scanWorktrees(repo, ref), untracked, ignoredArtifacts, mergedBranches };
 }
 

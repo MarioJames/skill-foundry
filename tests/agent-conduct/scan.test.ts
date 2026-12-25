@@ -299,4 +299,28 @@ describe("scan", () => {
     git(["branch", "-D", `wt/${task}`], repo);
     rmSync(join(fixtureRoot, "state"), { recursive: true, force: true });
   });
+
+  test("--task --clean removes a task worktree merged into its recorded non-default base branch", () => {
+    git(["branch", "test", "main"], repo);
+    const task = `scan-test-base-${process.pid}`;
+    const taskWorktree = join(fixtureRoot, "worktrees", task);
+    git(["worktree", "add", "-q", "-b", `wt/${task}`, taskWorktree, "test"], repo);
+    git(["config", `branch.wt/${task}.wtBase`, "test"], repo);
+    writeFileSync(join(taskWorktree, "only-in-test.txt"), "ok\n");
+    git(["add", "only-in-test.txt"], taskWorktree);
+    git(["commit", "-q", "-m", "work on test"], taskWorktree);
+    // Advance `test` (not `main`) to include the worktree commit.
+    git(["update-ref", "refs/heads/test", git(["rev-parse", "HEAD"], taskWorktree)], repo);
+
+    const result = scan(["--json", "--no-docker", "--clean", "--task", task, "--workspace", workspace]);
+    expect(result.stderr).toBe("");
+    expect(result.code).toBe(0);
+    const cleaned = JSON.parse(result.stdout).cleaned;
+    expect(cleaned.worktrees).toEqual([
+      expect.objectContaining({ path: taskWorktree, done: `已删除，分支 wt/${task} 已删除` }),
+    ]);
+    expect(existsSync(taskWorktree)).toBe(false);
+    expect(git(["branch", "--list", `wt/${task}`], repo)).toBe("");
+    git(["branch", "-D", "test"], repo);
+  });
 });
